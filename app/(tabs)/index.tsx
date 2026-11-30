@@ -81,6 +81,23 @@ export default function HomeScreen() {
   const [loadingLogout, setLoadingLogout] = useState(false)
   const [showSaldo, setShowSaldo] = useState(true)
 
+  const irParaLogin = useCallback(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        Object.keys(window.localStorage).forEach((key) => {
+          if (key.startsWith('sb-') || key.includes('supabase')) {
+            window.localStorage.removeItem(key)
+          }
+        })
+      } catch {
+        // Ignora bloqueio de storage
+      }
+      window.location.replace('/')
+    } else {
+      router.replace('/' as any)
+    }
+  }, [router])
+
   const fetchData = useCallback(async () => {
     try {
       const {
@@ -89,7 +106,7 @@ export default function HomeScreen() {
       } = await supabase.auth.getUser()
 
       if (userError || !user) {
-        router.replace('/' as any)
+        irParaLogin()
         return
       }
 
@@ -343,7 +360,7 @@ export default function HomeScreen() {
       setLoadingData(false)
       setRefreshing(false)
     }
-  }, [router])
+  }, [irParaLogin])
 
   useEffect(() => {
     fetchData()
@@ -371,7 +388,7 @@ export default function HomeScreen() {
       console.warn('Aviso ao encerrar sessão:', err)
     } finally {
       setLoadingLogout(false)
-      router.replace('/' as any)
+      irParaLogin()
     }
   }
 
