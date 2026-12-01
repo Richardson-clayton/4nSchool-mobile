@@ -145,6 +145,14 @@ export default function AlmocoScreen() {
     }
   }
 
+  const voltarInicio = () => {
+    if (router.canGoBack()) {
+      router.back()
+    } else {
+      router.replace('/(tabs)' as any)
+    }
+  }
+
   const diasDaSemanaAtual = useMemo(() => {
     const segunda = obterSegundaFeiraDaSemana(offsetSemana)
     return DIAS_UTEIS.map((d) => {
@@ -815,13 +823,24 @@ export default function AlmocoScreen() {
         ]}
       >
         <View style={styles.topAccentCircle} />
-        <View style={styles.headerBadge}>
-          <Text style={styles.headerBadgeText}>REFEIÇÕES & ALMOÇO ESCOLAR</Text>
+        <View style={styles.headerNav}>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={voltarInicio}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+          <View style={styles.headerTitleBox}>
+            <View style={styles.headerBadge}>
+              <Text style={styles.headerBadgeText}>REFEIÇÕES & ALMOÇO ESCOLAR</Text>
+            </View>
+            <Text style={styles.title}>Cardápio Semanal & Montagem</Text>
+            <Text style={styles.subtitle}>
+              Escolha o dia da semana, monte o prato com as opções da cozinha e agende o almoço.
+            </Text>
+          </View>
         </View>
-        <Text style={styles.title}>Cardápio Semanal & Montagem</Text>
-        <Text style={styles.subtitle}>
-          Escolha o dia da semana, monte o prato com as opções da cozinha e agende o almoço.
-        </Text>
       </View>
 
       {/* Corpo Branco Arredondado */}
@@ -1257,6 +1276,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#2853A4',
     opacity: 0.45,
   },
+  headerNav: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 14,
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  headerTitleBox: {
+    flex: 1,
+  },
   headerBadge: {
     alignSelf: 'flex-start',
     backgroundColor: '#F27835',
@@ -1266,7 +1302,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   headerBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
-  title: { fontSize: 22, fontWeight: '800', color: '#FFFFFF' },
+  title: { fontSize: 20, fontWeight: '800', color: '#FFFFFF' },
   subtitle: { fontSize: 12, color: '#CBD5E1', marginTop: 2 },
   bodySheet: {
     flex: 1,

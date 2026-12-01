@@ -109,6 +109,12 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="almoco"
+        options={{
+          href: null,
+        }}
+      />
+      <Tabs.Screen
         name="cartoes"
         options={{
           href: null,

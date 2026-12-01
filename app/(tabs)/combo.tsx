@@ -56,6 +56,14 @@ export default function ComboScreen() {
     }
   }
 
+  const voltarInicio = () => {
+    if (router.canGoBack()) {
+      router.back()
+    } else {
+      router.replace('/(tabs)' as any)
+    }
+  }
+
   const fetchData = useCallback(async () => {
     try {
       const { data: combosData } = await supabase
@@ -280,7 +288,7 @@ export default function ComboScreen() {
         <View style={styles.headerNav}>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => router.back()}
+            onPress={voltarInicio}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           >
             <Ionicons name="arrow-back" size={20} color="#FFFFFF" />

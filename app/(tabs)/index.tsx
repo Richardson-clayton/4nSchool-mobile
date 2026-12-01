@@ -393,9 +393,10 @@ export default function HomeScreen() {
   }
 
   const navegarPara = (rota: string) => {
-    const caminhoLimpo = rota.replace('/(tabs)', '') || '/'
+    const subRota = rota.replace('/(tabs)', '')
+    const destino = subRota.startsWith('/(tabs)') ? subRota : `/(tabs)${subRota}`
     try {
-      router.push(caminhoLimpo as any)
+      router.push(destino as any)
     } catch (error) {
       console.warn('Erro ao navegar:', error)
     }

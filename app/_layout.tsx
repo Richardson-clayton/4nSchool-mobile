@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { View, ActivityIndicator, StyleSheet } from 'react-native'
 import { Stack, useRouter, useSegments } from 'expo-router'
-import * as Linking from 'expo-linking'
 import { supabase } from '../src/lib/supabase'
 import { Session } from '@supabase/supabase-js'
 
@@ -33,32 +32,26 @@ export default function RootLayout() {
       setIsLoading(false)
     })
 
-    const handleDeepLink = (event: { url: string }) => {
-      const parsed = Linking.parse(event.url)
-      if (!parsed.path || parsed.path === '' || parsed.path === '/') {
-        supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
-          router.replace((activeSession ? '/(tabs)' : '/') as any)
-        })
-      }
-    }
-
-    const linkSubscription = Linking.addEventListener('url', handleDeepLink)
-
     return () => {
       isMounted = false
       subscription.unsubscribe()
-      linkSubscription.remove()
     }
-  }, [router])
+  }, [])
 
   useEffect(() => {
     if (isLoading) return
 
-    const inTabsGroup = segments[0] === '(tabs)'
+    const firstSegment = segments[0] as string | undefined
+    const inTabsGroup = firstSegment === '(tabs)'
+    const inPublicScreen =
+      !firstSegment ||
+      firstSegment === 'index' ||
+      firstSegment === 'cadastro' ||
+      firstSegment === 'esqueci-senha'
 
     if (!session && inTabsGroup) {
       router.replace('/')
-    } else if (session && !inTabsGroup) {
+    } else if (session && inPublicScreen) {
       router.replace('/(tabs)')
     }
   }, [session, segments, isLoading, router])
