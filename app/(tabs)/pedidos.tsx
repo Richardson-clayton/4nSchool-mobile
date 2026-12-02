@@ -21,10 +21,12 @@ import { useRouter } from 'expo-router'
 
 interface ProdutoCardapio {
   id: string
+  escola_id?: string | null
   nome: string
   descricao?: string | null
   preco: number
   estoque: number | null
+  controla_estoque: boolean
   categoria_id: string | null
   categoriaNome: string
   foto_url?: string | null
@@ -41,10 +43,10 @@ interface Dependente {
   nome: string
   saldo: number
   limite_diario: number
+  gasto_hoje: number
   escola_id?: string
   bloqueado: boolean
   tipo: 'aluno' | 'responsavel'
-  alergias?: string | null
 }
 
 const formatarMoeda = (valor: number) =>
@@ -92,7 +94,8 @@ export default function PedidosScreen() {
   const [busca, setBusca] = useState('')
   const [imagensComErro, setImagensComErro] = useState<Record<string, boolean>>({})
 
-  // Consumidor e modalidade (Espelho do Portal Web)
+  // Consumidor e modalidade
+  const [responsavelAuthId, setResponsavelAuthId] = useState<string | null>(null)
   const [dependentes, setDependentes] = useState<Dependente[]>([])
   const [alunoSelecionado, setAlunoSelecionado] = useState<Dependente | null>(null)
   const [modalidade, setModalidade] = useState<'agora' | 'agendado'>('agora')
@@ -128,7 +131,12 @@ export default function PedidosScreen() {
   const fetchData = useCallback(async () => {
     try {
       const [{ data: prodData }, { data: catData }, { data: authData }] = await Promise.all([
-        supabase.from('produtos').select('*').order('nome', { ascending: true }),
+        supabase
+          .from('produtos')
+          .select('*')
+          .eq('ativo', true)
+          .eq('disponivel', true)
+          .order('nome', { ascending: true }),
         supabase.from('categorias').select('id, nome'),
         supabase.auth.getUser(),
       ])
@@ -137,38 +145,37 @@ export default function PedidosScreen() {
         (catData || []).map((c: any) => [String(c.id), String(c.nome || 'Geral')])
       )
 
-      const produtosMapeados: ProdutoCardapio[] = (prodData || [])
-        .filter((p: any) => p.ativo !== false && p.disponivel !== false)
-        .map((p: any) => {
-          const catId = p.categoria_id ? String(p.categoria_id) : null
-          const nomeCat =
-            (catId && mapaCategorias.get(catId)) ||
-            (typeof p.categoria === 'string' && p.categoria.trim() ? p.categoria.trim() : 'Geral')
+      const produtosMapeados: ProdutoCardapio[] = (prodData || []).map((p: any) => {
+        const catId = p.categoria_id ? String(p.categoria_id) : null
+        const nomeCat =
+          (catId && mapaCategorias.get(catId)) ||
+          (typeof p.categoria === 'string' && p.categoria.trim() ? p.categoria.trim() : 'Geral')
 
-          const fotoBruta = p.foto_url ?? p.imagem_url ?? p.foto ?? p.imagem ?? null
+        const temNumeroEstoque = p.estoque !== null && p.estoque !== undefined
+        const controlaEstoque = p.controla_estoque === true || temNumeroEstoque
 
-          return {
-            id: String(p.id),
-            nome: String(p.nome || 'Produto'),
-            descricao: p.descricao ? String(p.descricao) : null,
-            preco: Number(p.preco_venda ?? p.preco ?? p.valor ?? 0),
-            estoque:
-              p.estoque !== null && p.estoque !== undefined
-                ? Number(p.estoque)
-                : p.esgotado
-                ? 0
-                : null,
-            categoria_id: catId,
-            categoriaNome: nomeCat,
-            foto_url: typeof fotoBruta === 'string' && fotoBruta.trim() ? fotoBruta.trim() : null,
-            ativo: p.ativo !== false,
-          }
-        })
+        return {
+          id: String(p.id),
+          escola_id: p.escola_id ? String(p.escola_id) : null,
+          nome: String(p.nome || 'Produto'),
+          descricao: p.descricao ? String(p.descricao) : null,
+          preco: Number(p.preco ?? 0),
+          estoque: temNumeroEstoque ? Number(p.estoque) : null,
+          controla_estoque: controlaEstoque,
+          categoria_id: catId,
+          categoriaNome: nomeCat,
+          foto_url:
+            typeof p.foto_url === 'string' && p.foto_url.trim() ? p.foto_url.trim() : null,
+          ativo: p.ativo !== false,
+        }
+      })
 
       setProdutos(produtosMapeados)
 
       const user = authData?.user
       if (user) {
+        setResponsavelAuthId(user.id)
+
         const [{ data: perfil }, { data: usuario }] = await Promise.all([
           supabase.from('perfis').select('id').eq('id', user.id).maybeSingle(),
           supabase
@@ -179,12 +186,14 @@ export default function PedidosScreen() {
         ])
 
         const responsavelId = usuario?.id || perfil?.id || user.id
+        const idsBuscaResp = [...new Set([user.id, responsavelId])]
         const mapaAlunos = new Map<string, any>()
 
         const { data: diretos } = await supabase
           .from('alunos')
           .select('*')
-          .eq('responsavel_id', responsavelId)
+          .in('responsavel_id', idsBuscaResp)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
         if (diretos) {
@@ -192,8 +201,14 @@ export default function PedidosScreen() {
         }
 
         const [vincPlural, vincSingular] = await Promise.allSettled([
-          supabase.from('responsaveis_alunos').select('aluno_id').eq('responsavel_id', responsavelId),
-          supabase.from('responsavel_aluno').select('aluno_id').eq('responsavel_id', responsavelId),
+          supabase
+            .from('responsaveis_alunos')
+            .select('aluno_id')
+            .in('responsavel_id', idsBuscaResp),
+          supabase
+            .from('responsavel_aluno')
+            .select('aluno_id')
+            .in('responsavel_id', idsBuscaResp),
         ])
 
         const idsExtras: string[] = []
@@ -210,6 +225,7 @@ export default function PedidosScreen() {
             .from('alunos')
             .select('*')
             .in('id', idsNaoCarregados)
+            .eq('ativo', true)
             .order('nome', { ascending: true })
 
           if (porIds) {
@@ -221,58 +237,32 @@ export default function PedidosScreen() {
 
         if (alunosLista.length > 0) {
           const alunoIds = alunosLista.map((a: any) => a.id)
-          const carteirasMap: Record<
-            string,
-            { saldo: number; limite_diario: number; bloqueado: boolean }
-          > = {}
+          const hojeStr = obterDataHojeISO()
 
           const { data: carteirasData } = await supabase
             .from('carteiras')
-            .select('*')
+            .select('id, aluno_id, saldo, limite_diario, gasto_hoje, data_reset_gasto, bloqueada')
             .in('aluno_id', alunoIds)
 
-          if (carteirasData) {
-            carteirasData.forEach((c: any) => {
-              const valSaldo = Number(
-                c.saldo ?? c.saldo_dinheiro ?? c.saldo_atual ?? c.valor ?? 0
-              )
-              const valLimite = Number(c.limite_diario ?? c.limite ?? 0)
-              const isBloqueado = Boolean(
-                c.bloqueada || c.bloqueado || c.status === 'bloqueado'
-              )
-              carteirasMap[String(c.aluno_id)] = {
-                saldo: valSaldo,
-                limite_diario: valLimite,
-                bloqueado: isBloqueado,
-              }
-            })
-          }
+          const carteirasMap = new Map<string, any>(
+            (carteirasData || []).map((c: any) => [String(c.aluno_id), c])
+          )
 
           const list: Dependente[] = alunosLista.map((a: any) => {
             const aid = String(a.id)
-            const infoCarteira = carteirasMap[aid]
-            const saldoFinal =
-              infoCarteira !== undefined
-                ? infoCarteira.saldo
-                : Number(a.saldo ?? a.saldo_atual ?? 0)
-            const limiteFinal =
-              infoCarteira !== undefined
-                ? infoCarteira.limite_diario
-                : Number(a.limite_diario ?? a.limite ?? 0)
-            const isBloqueado = Boolean(
-              infoCarteira?.bloqueado || a.cartao_bloqueado === true || a.bloqueado === true
-            )
-            const ehResponsavel = a.tipo === 'responsavel' || Boolean(a.is_self)
+            const c = carteirasMap.get(aid)
+            const gastoHojeEfetivo =
+              c && c.data_reset_gasto === hojeStr ? Number(c.gasto_hoje || 0) : 0
 
             return {
               id: aid,
               nome: a.nome || 'Aluno',
-              saldo: saldoFinal,
-              limite_diario: limiteFinal,
-              escola_id: a.escola_id,
-              bloqueado: isBloqueado,
-              tipo: ehResponsavel ? 'responsavel' : 'aluno',
-              alergias: a.alergias || a.restricoes_alimentares || null,
+              saldo: c ? Number(c.saldo ?? 0) : 0,
+              limite_diario: c ? Number(c.limite_diario ?? 0) : Number(a.limite_diario ?? 0),
+              gasto_hoje: gastoHojeEfetivo,
+              escola_id: a.escola_id ? String(a.escola_id) : undefined,
+              bloqueado: Boolean(c?.bloqueada),
+              tipo: a.tipo === 'responsavel' ? 'responsavel' : 'aluno',
             }
           })
 
@@ -311,7 +301,37 @@ export default function PedidosScreen() {
     }
   }, [fetchData])
 
-  // 2. Carrega restrições alimentares e categorias bloqueadas do consumidor selecionado (Idêntico ao Portal Web)
+  // Remove/ajusta itens do carrinho caso o estoque seja zerado em tempo real
+  useEffect(() => {
+    if (produtos.length === 0) return
+    const mapaProdutos = new Map(produtos.map((p) => [p.id, p]))
+
+    setCarrinho((prev) =>
+      prev
+        .map((item) => {
+          const prodAtualizado = mapaProdutos.get(item.produto.id)
+          if (!prodAtualizado) return null
+          if (
+            prodAtualizado.controla_estoque &&
+            prodAtualizado.estoque !== null &&
+            prodAtualizado.estoque <= 0
+          ) {
+            return null
+          }
+          if (
+            prodAtualizado.controla_estoque &&
+            prodAtualizado.estoque !== null &&
+            item.quantidade > prodAtualizado.estoque
+          ) {
+            return { produto: prodAtualizado, quantidade: prodAtualizado.estoque }
+          }
+          return { ...item, produto: prodAtualizado }
+        })
+        .filter((i): i is ItemCarrinho => i !== null)
+    )
+  }, [produtos])
+
+  // 2. Carrega restrições alimentares e categorias bloqueadas do consumidor selecionado
   const carregarRegrasDoAluno = useCallback(async (aluno: Dependente | null) => {
     if (!aluno) {
       setCategoriasBloqueadasIds(new Set())
@@ -333,14 +353,6 @@ export default function PedidosScreen() {
 
       const nomesBloqueados = new Set<string>()
       const alertasSaude: string[] = []
-
-      if (aluno.alergias) {
-        aluno.alergias
-          .split(',')
-          .map((s) => s.trim().toLowerCase())
-          .filter(Boolean)
-          .forEach((s) => alertasSaude.push(s))
-      }
 
       ;(restricoesData || []).forEach((item: any) => {
         const tipo = String(item.tipo || '').trim()
@@ -389,13 +401,20 @@ export default function PedidosScreen() {
     fetchData()
   }
 
+  // Filtra produtos pela escola do aluno selecionado (quando ambos possuem escola_id)
+  const produtosDaEscola = useMemo(() => {
+    const escolaAluno = alunoSelecionado?.escola_id
+    if (!escolaAluno) return produtos
+    return produtos.filter((p) => !p.escola_id || p.escola_id === escolaAluno)
+  }, [produtos, alunoSelecionado?.escola_id])
+
   const categoriasDisponiveis = useMemo(() => {
     const setCats = new Set<string>(['Todas'])
-    produtos.forEach((p) => {
+    produtosDaEscola.forEach((p) => {
       if (p.categoriaNome) setCats.add(p.categoriaNome)
     })
     return Array.from(setCats)
-  }, [produtos])
+  }, [produtosDaEscola])
 
   const verificarCategoriaBloqueada = useCallback(
     (produto: ProdutoCardapio): boolean => {
@@ -424,7 +443,7 @@ export default function PedidosScreen() {
 
   const produtosFiltrados = useMemo(() => {
     const termo = busca.trim().toLowerCase()
-    return produtos.filter((p) => {
+    return produtosDaEscola.filter((p) => {
       if (categoriaSelecionada !== 'Todas' && p.categoriaNome !== categoriaSelecionada) {
         return false
       }
@@ -437,7 +456,7 @@ export default function PedidosScreen() {
       }
       return true
     })
-  }, [produtos, categoriaSelecionada, busca])
+  }, [produtosDaEscola, categoriaSelecionada, busca])
 
   const handleAdicionarItem = (produto: ProdutoCardapio) => {
     if (verificarCategoriaBloqueada(produto)) {
@@ -448,18 +467,22 @@ export default function PedidosScreen() {
       return
     }
 
-    if (produto.estoque !== null && produto.estoque <= 0) {
-      mostrarAviso('Sem Estoque', `O item "${produto.nome}" está indisponível no momento.`)
+    if (produto.controla_estoque && produto.estoque !== null && produto.estoque <= 0) {
+      mostrarAviso('Esgotado', `O item "${produto.nome}" está esgotado no momento.`)
       return
     }
 
     setCarrinho((prev) => {
       const existe = prev.find((i) => i.produto.id === produto.id)
       if (existe) {
-        if (produto.estoque !== null && existe.quantidade >= produto.estoque) {
+        if (
+          produto.controla_estoque &&
+          produto.estoque !== null &&
+          existe.quantidade >= produto.estoque
+        ) {
           mostrarAviso(
             'Estoque máximo',
-            `Quantidade máxima disponível em estoque para "${produto.nome}" atingida.`
+            `Quantidade máxima disponível em estoque para "${produto.nome}" atingida (${produto.estoque} un).`
           )
           return prev
         }
@@ -487,11 +510,11 @@ export default function PedidosScreen() {
     0
   )
 
-  // 3. Finalização do pedido (100% compatível com o Portal Web, Admin e Totem)
+  // 3. Finalização do pedido via RPC atómica (realizar_pedido_mobile)
   const handleFinalizarPedido = async () => {
     if (carrinho.length === 0) return
 
-    if (!alunoSelecionado) {
+    if (!alunoSelecionado || !responsavelAuthId) {
       mostrarAviso('Atenção', 'Selecione quem vai consumir para realizar o pedido.')
       return
     }
@@ -504,124 +527,83 @@ export default function PedidosScreen() {
       return
     }
 
+    for (const item of carrinho) {
+      if (
+        item.produto.controla_estoque &&
+        item.produto.estoque !== null &&
+        item.produto.estoque < item.quantidade
+      ) {
+        mostrarAviso(
+          'Estoque Insuficiente',
+          `O item "${item.produto.nome}" possui apenas ${Math.max(
+            0,
+            item.produto.estoque
+          )} unidade(s) disponível(is).`
+        )
+        return
+      }
+    }
+
     const dataEfetiva = modalidade === 'agora' ? dataHoje : normalizarDataRetirada(dataRetirada)
     if (modalidade === 'agendado' && (!dataEfetiva || dataEfetiva < dataHoje)) {
       mostrarAviso('Data Inválida', 'Escolha uma data válida (hoje ou futura) para retirada.')
       return
     }
 
+    if (
+      alunoSelecionado.limite_diario > 0 &&
+      alunoSelecionado.gasto_hoje + valorTotalCarrinho > alunoSelecionado.limite_diario
+    ) {
+      mostrarAviso(
+        'Limite Diário Excedido',
+        `O valor deste pedido somado ao gasto de hoje (${formatarMoeda(
+          alunoSelecionado.gasto_hoje
+        )}) ultrapassa o limite diário de ${formatarMoeda(alunoSelecionado.limite_diario)}.`
+      )
+      return
+    }
+
+    if (alunoSelecionado.saldo < valorTotalCarrinho) {
+      setModalSaldoInsuficiente(true)
+      return
+    }
+
     setProcessandoPedido(true)
 
     try {
-      const { data: carteira } = await supabase
-        .from('carteiras')
-        .select('id, saldo, bloqueada, limite_diario')
-        .eq('aluno_id', alunoSelecionado.id)
-        .maybeSingle()
-
-      if (!carteira) {
-        throw new Error('Carteira não encontrada para o perfil selecionado.')
-      }
-
-      if (carteira.bloqueada) {
-        throw new Error('Esta carteira está bloqueada no momento.')
-      }
-
-      const saldoAtual = Number(carteira.saldo || 0)
-      const limiteConfigurado = Number(
-        carteira.limite_diario || alunoSelecionado.limite_diario || 0
-      )
-
-      if (limiteConfigurado > 0 && valorTotalCarrinho > limiteConfigurado) {
-        throw new Error(
-          `O valor do pedido (${formatarMoeda(valorTotalCarrinho)}) excede o limite diário configurado (${formatarMoeda(
-            limiteConfigurado
-          )}).`
-        )
-      }
-
-      if (saldoAtual < valorTotalCarrinho) {
-        setProcessandoPedido(false)
-        setModalSaldoInsuficiente(true)
-        return
-      }
-
-      const novoSaldo = saldoAtual - valorTotalCarrinho
-      const resumoItens = carrinho
-        .map((i) => `${i.quantidade}x ${i.produto.nome}`)
-        .join(', ')
+      const itensPayload = carrinho.map((item) => ({
+        produto_id: item.produto.id,
+        combo_id: null,
+        quantidade: item.quantidade,
+        preco_unitario: item.produto.preco,
+        observacao: null,
+      }))
 
       const obsFinal = [
         modalidade === 'agendado'
           ? `AGENDADO (${formatarDataBR(dataEfetiva)})`
           : 'RETIRADA IMEDIATA',
-        resumoItens,
         observacao.trim() ? `Obs: ${observacao.trim()}` : '',
       ]
         .filter(Boolean)
         .join(' | ')
 
-      // 1. Debita saldo da carteira
-      const { error: errCarteira } = await supabase
-        .from('carteiras')
-        .update({ saldo: novoSaldo, updated_at: new Date().toISOString() })
-        .eq('id', carteira.id)
+      const { error } = await supabase.rpc('realizar_pedido_mobile', {
+        p_aluno_id: alunoSelecionado.id,
+        p_responsavel_id: responsavelAuthId,
+        p_itens: itensPayload,
+        p_modalidade: modalidade === 'agora' ? 'direto' : 'agendado',
+        p_data_retirada: dataEfetiva,
+        p_observacao: obsFinal || null,
+      })
 
-      if (errCarteira) throw errCarteira
-
-      await supabase.from('alunos').update({ saldo: novoSaldo }).eq('id', alunoSelecionado.id)
-
-      // 2. Cria pedido (mesmo schema do Portal Web)
-      const { data: pedidoCriado, error: errPedido } = await supabase
-        .from('pedidos')
-        .insert([
-          {
-            aluno_id: alunoSelecionado.id,
-            valor_total: valorTotalCarrinho,
-            status: 'pago',
-            observacoes: obsFinal,
-          },
-        ])
-        .select('id')
-        .maybeSingle()
-
-      if (errPedido) throw errPedido
-
-      // 3. Registra itens do pedido
-      if (pedidoCriado?.id) {
-        await supabase.from('itens_pedido').insert(
-          carrinho.map((item) => ({
-            pedido_id: pedidoCriado.id,
-            produto_id: item.produto.id,
-            quantidade: item.quantidade,
-            preco_unitario: item.produto.preco,
-            subtotal: item.produto.preco * item.quantidade,
-          }))
-        )
-      }
-
-      // 4. Registra no extrato (mesmo schema do Portal Web)
-      await supabase.from('extrato').insert([
-        {
-          carteira_id: carteira.id,
-          aluno_id: alunoSelecionado.id,
-          tipo: 'debito',
-          valor: valorTotalCarrinho,
-          descricao: `Pedido Online (${
-            modalidade === 'agora' ? 'Hoje' : formatarDataBR(dataEfetiva)
-          }): ${resumoItens}`,
-        },
-      ])
-
-      // 5. Baixa estoque dos produtos
-      for (const item of carrinho) {
-        if (item.produto.estoque !== null) {
-          const novoEstoque = Math.max(0, item.produto.estoque - item.quantidade)
-          await supabase
-            .from('produtos')
-            .update({ estoque: novoEstoque })
-            .eq('id', item.produto.id)
+      if (error) {
+        if (error.message?.toLowerCase().includes('saldo insuficiente')) {
+          setProcessandoPedido(false)
+          setModalSaldoInsuficiente(true)
+          return
         }
+        throw error
       }
 
       setModalCheckoutVisible(false)
@@ -637,9 +619,16 @@ export default function PedidosScreen() {
   }
 
   const handleIrParaRecarga = () => {
+    const falta = Math.max(10, valorTotalCarrinho - (alunoSelecionado?.saldo || 0))
     setModalSaldoInsuficiente(false)
     setModalCheckoutVisible(false)
-    router.push('/(tabs)/recarregar' as any)
+    router.push({
+      pathname: '/(tabs)/recarregar' as any,
+      params: {
+        alunoId: alunoSelecionado?.id || '',
+        valor: falta.toFixed(2),
+      },
+    })
   }
 
   const temRegrasAtivas =
@@ -654,7 +643,7 @@ export default function PedidosScreen() {
     <View style={styles.screen}>
       <StatusBar barStyle="light-content" />
 
-      {/* Cabeçalho Institucional (Espelho do Portal Web) */}
+      {/* Cabeçalho Institucional */}
       <View
         style={[
           styles.topHeader,
@@ -709,7 +698,7 @@ export default function PedidosScreen() {
             />
           }
         >
-          {/* BLOCO 1: MODALIDADE & CONSUMIDOR (IDÊNTICO AO PORTAL WEB) */}
+          {/* BLOCO 1: MODALIDADE & CONSUMIDOR */}
           <View style={styles.configCard}>
             <Text style={styles.sectionMiniLabel}>MODALIDADE DO PEDIDO</Text>
             <View style={styles.modalidadeRow}>
@@ -855,7 +844,12 @@ export default function PedidosScreen() {
                 </View>
                 <TouchableOpacity
                   style={styles.saldoZeroBtn}
-                  onPress={() => router.push('/(tabs)/recarregar' as any)}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(tabs)/recarregar' as any,
+                      params: { alunoId: alunoSelecionado.id },
+                    })
+                  }
                 >
                   <Text style={styles.saldoZeroBtnText}>RECARREGAR</Text>
                 </TouchableOpacity>
@@ -909,7 +903,8 @@ export default function PedidosScreen() {
               {produtosFiltrados.map((item) => {
                 const noCarrinho = carrinho.find((i) => i.produto.id === item.id)
                 const quantidade = noCarrinho?.quantidade || 0
-                const semEstoque = item.estoque !== null && item.estoque <= 0
+                const semEstoque =
+                  item.controla_estoque && item.estoque !== null && item.estoque <= 0
                 const catBloqueada = verificarCategoriaBloqueada(item)
                 const alertaSaude = verificarConflitoSaude(item)
                 const indisponivel = semEstoque || catBloqueada
@@ -956,9 +951,9 @@ export default function PedidosScreen() {
                           </View>
                         ) : semEstoque ? (
                           <View style={styles.badgeEsgotado}>
-                            <Text style={styles.badgeEsgotadoText}>INDISPONÍVEL</Text>
+                            <Text style={styles.badgeEsgotadoText}>ESGOTADO</Text>
                           </View>
-                        ) : item.estoque !== null ? (
+                        ) : item.controla_estoque && item.estoque !== null ? (
                           <View style={styles.badgeEstoque}>
                             <Text style={styles.badgeEstoqueText}>Restam {item.estoque}</Text>
                           </View>
@@ -988,7 +983,7 @@ export default function PedidosScreen() {
                       </View>
                     ) : semEstoque ? (
                       <View style={styles.btnIndisponivel}>
-                        <Text style={styles.btnIndisponivelText}>Sem Estoque</Text>
+                        <Text style={styles.btnIndisponivelText}>Esgotado</Text>
                       </View>
                     ) : quantidade > 0 ? (
                       <View style={styles.qtyControls}>
@@ -1058,7 +1053,7 @@ export default function PedidosScreen() {
         )}
       </View>
 
-      {/* MODAL 1: RESUMO E CONFIRMAÇÃO DO PEDIDO (ESPELHO DO PORTAL WEB) */}
+      {/* MODAL 1: RESUMO E CONFIRMAÇÃO DO PEDIDO */}
       <Modal
         visible={modalCheckoutVisible}
         animationType="slide"

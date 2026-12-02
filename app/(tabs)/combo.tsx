@@ -14,7 +14,7 @@ import {
 } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { supabase } from '../../src/lib/supabase'
+import { supabase } from '@/src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 
 interface Aluno {
@@ -34,12 +34,22 @@ interface Combo {
   disponivel: boolean
 }
 
+function obterDataLocalISO(diasOffset = 0): string {
+  const base = new Date()
+  base.setDate(base.getDate() + diasOffset)
+  const ano = base.getFullYear()
+  const mes = String(base.getMonth() + 1).padStart(2, '0')
+  const dia = String(base.getDate()).padStart(2, '0')
+  return `${ano}-${mes}-${dia}`
+}
+
 export default function ComboScreen() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
 
   const [combos, setCombos] = useState<Combo[]>([])
   const [alunos, setAlunos] = useState<Aluno[]>([])
+  const [responsavelAuthId, setResponsavelAuthId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [comboSelecionado, setComboSelecionado] = useState<Combo | null>(null)
@@ -66,78 +76,93 @@ export default function ComboScreen() {
 
   const fetchData = useCallback(async () => {
     try {
-      const { data: combosData } = await supabase
-        .from('combos')
-        .select('*')
-        .eq('disponivel', true)
-        .order('nome', { ascending: true })
+      const [{ data: combosData }, { data: authData }] = await Promise.all([
+        supabase
+          .from('combos')
+          .select('*')
+          .eq('disponivel', true)
+          .order('nome', { ascending: true }),
+        supabase.auth.getUser(),
+      ])
 
       if (combosData) setCombos(combosData)
 
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-
+      const user = authData?.user
       if (user) {
-        const { data: perfil } = await supabase
-          .from('perfis')
-          .select('id')
-          .eq('id', user.id)
-          .maybeSingle()
+        setResponsavelAuthId(user.id)
 
-        const responsavelId = perfil?.id || user.id
-        let alunosLista: any[] = []
+        const [{ data: perfil }, { data: usuario }] = await Promise.all([
+          supabase.from('perfis').select('id').eq('id', user.id).maybeSingle(),
+          supabase
+            .from('usuarios')
+            .select('id')
+            .or(`id.eq.${user.id},email.eq.${user.email}`)
+            .maybeSingle(),
+        ])
+
+        const responsavelId = usuario?.id || perfil?.id || user.id
+        const idsBuscaResp = [...new Set([user.id, responsavelId])]
+        const mapaAlunos = new Map<string, any>()
 
         const { data: diretos } = await supabase
           .from('alunos')
           .select('*')
-          .eq('responsavel_id', responsavelId)
+          .in('responsavel_id', idsBuscaResp)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
-        if (diretos && diretos.length > 0) {
-          alunosLista = diretos
-        } else {
-          const { data: vinculos } = await supabase
+        if (diretos) {
+          diretos.forEach((a: any) => mapaAlunos.set(String(a.id), a))
+        }
+
+        const [vincPlural, vincSingular] = await Promise.allSettled([
+          supabase
             .from('responsaveis_alunos')
             .select('aluno_id')
-            .eq('responsavel_id', responsavelId)
+            .in('responsavel_id', idsBuscaResp),
+          supabase
+            .from('responsavel_aluno')
+            .select('aluno_id')
+            .in('responsavel_id', idsBuscaResp),
+        ])
 
-          if (vinculos && vinculos.length > 0) {
-            const ids = vinculos.map((v: { aluno_id: string }) => v.aluno_id)
-            const { data: porIds } = await supabase
-              .from('alunos')
-              .select('*')
-              .in('id', ids)
-              .order('nome', { ascending: true })
+        const idsExtras: string[] = []
+        if (vincPlural.status === 'fulfilled' && vincPlural.value.data) {
+          vincPlural.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+        }
+        if (vincSingular.status === 'fulfilled' && vincSingular.value.data) {
+          vincSingular.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+        }
 
-            if (porIds) alunosLista = porIds
+        const idsNaoCarregados = [...new Set(idsExtras)].filter((id) => !mapaAlunos.has(id))
+        if (idsNaoCarregados.length > 0) {
+          const { data: porIds } = await supabase
+            .from('alunos')
+            .select('*')
+            .in('id', idsNaoCarregados)
+            .eq('ativo', true)
+            .order('nome', { ascending: true })
+
+          if (porIds) {
+            porIds.forEach((a: any) => mapaAlunos.set(String(a.id), a))
           }
         }
+
+        const alunosLista = Array.from(mapaAlunos.values())
 
         if (alunosLista.length > 0) {
           const alunoIds = alunosLista.map((a) => a.id)
           const { data: carteirasData } = await supabase
             .from('carteiras')
-            .select('*')
+            .select('id, aluno_id, saldo, bloqueada')
             .in('aluno_id', alunoIds)
 
           const mapeados: Aluno[] = alunosLista.map((a: any) => {
             const carteira = carteirasData?.find(
               (c: any) => String(c.aluno_id) === String(a.id)
             )
-            const saldoReal = Number(
-              carteira?.saldo ??
-                carteira?.saldo_dinheiro ??
-                carteira?.saldo_atual ??
-                a.saldo ??
-                a.saldo_atual ??
-                0
-            )
-            const isBloqueado = Boolean(
-              carteira?.bloqueado ||
-                carteira?.status === 'bloqueado' ||
-                a?.bloqueado === true
-            )
+            const saldoReal = carteira ? Number(carteira.saldo ?? 0) : 0
+            const isBloqueado = Boolean(carteira?.bloqueada)
 
             return {
               id: a.id,
@@ -150,7 +175,9 @@ export default function ComboScreen() {
           })
 
           setAlunos(mapeados)
-          setAlunoSelecionado(mapeados[0])
+          setAlunoSelecionado((prev) =>
+            prev ? mapeados.find((m) => m.id === prev.id) || mapeados[0] : mapeados[0]
+          )
         } else {
           setAlunos([])
           setAlunoSelecionado(null)
@@ -179,16 +206,10 @@ export default function ComboScreen() {
     setModalVisible(true)
   }
 
-  const getDataRetiradaISO = () => {
-    const base = new Date()
-    if (quandoRetirar === 'amanha') {
-      base.setDate(base.getDate() + 1)
-    }
-    return base.toISOString().split('T')[0]
-  }
+  const getDataRetiradaISO = () => obterDataLocalISO(quandoRetirar === 'amanha' ? 1 : 0)
 
   const handleComprarCombo = async () => {
-    if (!comboSelecionado || !alunoSelecionado) {
+    if (!comboSelecionado || !alunoSelecionado || !responsavelAuthId) {
       mostrarAviso('Atenção', 'Selecione um aluno para realizar a compra.')
       return
     }
@@ -196,7 +217,7 @@ export default function ComboScreen() {
     if (alunoSelecionado.bloqueado) {
       mostrarAviso(
         'Carteira Bloqueada',
-        `A carteira de ${alunoSelecionado.nome} está bloqueada. Desbloqueie na aba Cartões antes de comprar.`
+        `A carteira de ${alunoSelecionado.nome} está bloqueada. Desbloqueie na aba Dependentes antes de comprar.`
       )
       return
     }
@@ -204,27 +225,27 @@ export default function ComboScreen() {
     const precoCombo = Number(comboSelecionado.preco || 0)
 
     if (alunoSelecionado.saldo < precoCombo) {
+      const falta = Math.max(10, precoCombo - alunoSelecionado.saldo)
       const msg = `O saldo de ${alunoSelecionado.nome} é R$ ${alunoSelecionado.saldo
         .toFixed(2)
         .replace('.', ',')}. O combo custa R$ ${precoCombo
         .toFixed(2)
         .replace('.', ',')}. Deseja recarregar agora?`
 
+      const irParaRecarga = () => {
+        setModalVisible(false)
+        router.push({
+          pathname: '/(tabs)/recarregar' as any,
+          params: { alunoId: alunoSelecionado.id, valor: falta.toFixed(2) },
+        })
+      }
+
       if (Platform.OS === 'web') {
-        if (confirm(msg)) {
-          setModalVisible(false)
-          router.push('/(tabs)/recarregar' as any)
-        }
+        if (confirm(msg)) irParaRecarga()
       } else {
         Alert.alert('Saldo Insuficiente', msg, [
           { text: 'Cancelar', style: 'cancel' },
-          {
-            text: 'Recarregar Agora',
-            onPress: () => {
-              setModalVisible(false)
-              router.push('/(tabs)/recarregar' as any)
-            },
-          },
+          { text: 'Recarregar Agora', onPress: irParaRecarga },
         ])
       }
       return
@@ -232,33 +253,26 @@ export default function ComboScreen() {
 
     setComprando(true)
     try {
-      const novoSaldo = alunoSelecionado.saldo - precoCombo
+      const dataRetirada = getDataRetiradaISO()
 
-      if (alunoSelecionado.carteira_id) {
-        const { error: errorCarteira } = await supabase
-          .from('carteiras')
-          .update({ saldo: novoSaldo })
-          .eq('id', alunoSelecionado.carteira_id)
-
-        if (errorCarteira) throw errorCarteira
-      }
-
-      const { error: errorSaldo } = await supabase
-        .from('alunos')
-        .update({ saldo: novoSaldo })
-        .eq('id', alunoSelecionado.id)
-
-      if (errorSaldo) throw errorSaldo
-
-      const { error: errorPedido } = await supabase.from('pedidos').insert({
-        aluno_id: alunoSelecionado.id,
-        valor_total: precoCombo,
-        status: 'pendente',
-        tipo: 'combo',
-        observacao: `Combo: ${comboSelecionado.nome} (Retirada: ${getDataRetiradaISO()})`,
+      const { error } = await supabase.rpc('realizar_pedido_mobile', {
+        p_aluno_id: alunoSelecionado.id,
+        p_responsavel_id: responsavelAuthId,
+        p_itens: [
+          {
+            produto_id: null,
+            combo_id: comboSelecionado.id,
+            quantidade: 1,
+            preco_unitario: precoCombo,
+            observacao: null,
+          },
+        ],
+        p_modalidade: quandoRetirar === 'amanha' ? 'agendado' : 'direto',
+        p_data_retirada: dataRetirada,
+        p_observacao: `Combo: ${comboSelecionado.nome}`,
       })
 
-      if (errorPedido) throw errorPedido
+      if (error) throw error
 
       setModalVisible(false)
       mostrarAviso(
@@ -266,9 +280,8 @@ export default function ComboScreen() {
         `Combo "${comboSelecionado.nome}" adquirido para ${alunoSelecionado.nome}!`
       )
       fetchData()
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao processar compra.'
-      mostrarAviso('Erro', msg)
+    } catch (err: any) {
+      mostrarAviso('Erro', err.message || 'Erro ao processar compra.')
     } finally {
       setComprando(false)
     }

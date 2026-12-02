@@ -13,7 +13,7 @@ import {
 } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { supabase } from '../../src/lib/supabase'
+import { supabase } from '@/src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 import Svg, { Circle, G } from 'react-native-svg'
 
@@ -46,23 +46,14 @@ interface AlunoDB {
   nome?: string
   matricula?: string
   escola_id?: string
-  escola_nome?: string
-  escola?: string
   turma?: string
   serie?: string
-  grau?: string
   turno?: string
-  saldo?: number
-  saldo_atual?: number
   limite_diario?: number
-  bloqueado?: boolean
-  cartao_bloqueado?: boolean
-  is_self?: boolean
+  tipo?: string
   foto_url?: string
   foto_facial_url?: string
   avatar_url?: string
-  foto?: string
-  avatar?: string
 }
 
 const LIMIAR_SALDO_BAIXO = 5
@@ -112,25 +103,24 @@ export default function HomeScreen() {
 
       setUserEmail(user.email || null)
 
-      // 1. Busca perfil (apenas colunas existentes: id e nome)
-      const { data: perfil } = await supabase
-        .from('perfis')
-        .select('id, nome')
-        .eq('id', user.id)
-        .maybeSingle()
-
-      const responsavelId = perfil?.id || user.id
-      let nameFromProfile =
-        perfil?.nome || user.user_metadata?.nome || user.user_metadata?.full_name
-
-      if (!nameFromProfile) {
-        const { data: usuario } = await supabase
+      // 1. Busca perfil e usuário
+      const [{ data: perfil }, { data: usuario }] = await Promise.all([
+        supabase.from('perfis').select('id, nome').eq('id', user.id).maybeSingle(),
+        supabase
           .from('usuarios')
-          .select('nome')
-          .eq('id', user.id)
-          .maybeSingle()
-        nameFromProfile = usuario?.nome
-      }
+          .select('id, nome, escola_id')
+          .or(`id.eq.${user.id},email.eq.${user.email}`)
+          .maybeSingle(),
+      ])
+
+      const responsavelId = usuario?.id || perfil?.id || user.id
+      const idsBuscaResp = [...new Set([user.id, responsavelId])]
+
+      const nameFromProfile =
+        perfil?.nome ||
+        usuario?.nome ||
+        user.user_metadata?.nome ||
+        user.user_metadata?.full_name
 
       if (nameFromProfile) {
         setUserName(String(nameFromProfile).trim().split(' ')[0])
@@ -138,73 +128,81 @@ export default function HomeScreen() {
         setUserName(user.email.split('@')[0])
       }
 
-      // 2. Busca alunos vinculados
-      let alunosLista: AlunoDB[] = []
+      // 2. Busca alunos vinculados (direto + tabelas pivô)
+      const mapaAlunos = new Map<string, AlunoDB>()
 
       const { data: diretos } = await supabase
         .from('alunos')
         .select('*')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', idsBuscaResp)
+        .eq('ativo', true)
         .order('nome', { ascending: true })
 
-      if (diretos && diretos.length > 0) {
-        alunosLista = diretos as AlunoDB[]
-      } else {
-        const { data: vinculos } = await supabase
-          .from('responsaveis_alunos')
-          .select('aluno_id')
-          .eq('responsavel_id', responsavelId)
+      if (diretos) {
+        diretos.forEach((a: any) => mapaAlunos.set(String(a.id), a as AlunoDB))
+      }
 
-        if (vinculos && vinculos.length > 0) {
-          const ids = vinculos.map((v: { aluno_id: string }) => v.aluno_id)
-          const { data: porIds } = await supabase
-            .from('alunos')
-            .select('*')
-            .in('id', ids)
-            .order('nome', { ascending: true })
+      const [vincPlural, vincSingular] = await Promise.allSettled([
+        supabase.from('responsaveis_alunos').select('aluno_id').in('responsavel_id', idsBuscaResp),
+        supabase.from('responsavel_aluno').select('aluno_id').in('responsavel_id', idsBuscaResp),
+      ])
 
-          if (porIds) alunosLista = porIds as AlunoDB[]
+      const idsExtras: string[] = []
+      if (vincPlural.status === 'fulfilled' && vincPlural.value.data) {
+        vincPlural.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+      }
+      if (vincSingular.status === 'fulfilled' && vincSingular.value.data) {
+        vincSingular.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+      }
+
+      const idsNaoCarregados = [...new Set(idsExtras)].filter((id) => !mapaAlunos.has(id))
+      if (idsNaoCarregados.length > 0) {
+        const { data: porIds } = await supabase
+          .from('alunos')
+          .select('*')
+          .in('id', idsNaoCarregados)
+          .eq('ativo', true)
+          .order('nome', { ascending: true })
+
+        if (porIds) {
+          porIds.forEach((a: any) => mapaAlunos.set(String(a.id), a as AlunoDB))
         }
       }
 
-      // 3. Resolve o nome real da escola buscando diretamente na tabela 'escola'
-      let nomeEscolaResolvido = 'Unidade Escolar'
-      const escolaDireta = alunosLista.find((a) => a.escola_nome || a.escola)
+      const alunosLista = Array.from(mapaAlunos.values())
 
-      if (escolaDireta) {
-        nomeEscolaResolvido =
-          escolaDireta.escola_nome || escolaDireta.escola || 'Unidade Escolar'
-      } else {
-        const escolaIdValido = alunosLista.find(
+      // 3. Resolve o nome real da escola buscando na tabela 'escola'
+      let nomeEscolaResolvido = 'Unidade Escolar'
+      const escolaIdValido =
+        usuario?.escola_id ||
+        alunosLista.find(
           (a) =>
             a.escola_id &&
             a.escola_id !== '00000000-0000-0000-0000-000000000000' &&
             a.escola_id !== '00000000-0000-0000-0000-000000000001'
         )?.escola_id
 
-        if (escolaIdValido) {
-          const { data: escolaData } = await supabase
-            .from('escola')
-            .select('nome')
-            .eq('id', escolaIdValido)
-            .maybeSingle()
+      if (escolaIdValido) {
+        const { data: escolaData } = await supabase
+          .from('escola')
+          .select('nome')
+          .eq('id', escolaIdValido)
+          .maybeSingle()
 
-          if (escolaData?.nome) {
-            nomeEscolaResolvido = escolaData.nome
-          }
+        if (escolaData?.nome) {
+          nomeEscolaResolvido = escolaData.nome
         }
+      }
 
-        // Fallback: caso o aluno não tenha escola_id ou seja ID padrão, pega o primeiro registro da tabela 'escola'
-        if (nomeEscolaResolvido === 'Unidade Escolar') {
-          const { data: primeiraEscola } = await supabase
-            .from('escola')
-            .select('nome')
-            .limit(1)
-            .maybeSingle()
+      if (nomeEscolaResolvido === 'Unidade Escolar') {
+        const { data: primeiraEscola } = await supabase
+          .from('escola')
+          .select('nome')
+          .limit(1)
+          .maybeSingle()
 
-          if (primeiraEscola?.nome) {
-            nomeEscolaResolvido = primeiraEscola.nome
-          }
+        if (primeiraEscola?.nome) {
+          nomeEscolaResolvido = primeiraEscola.nome
         }
       }
       setEscolaUnidade(nomeEscolaResolvido)
@@ -217,23 +215,27 @@ export default function HomeScreen() {
 
       const alunoIds = alunosLista.map((a) => a.id)
 
-      // 4. Carteiras (caso use tabela separada ou coluna saldo direto em alunos)
-      const carteirasMap: Record<string, { saldo: number; bloqueado: boolean }> = {}
+      // 4. Carteiras (tabela 'carteiras')
+      const carteirasMap: Record<
+        string,
+        { saldo: number; bloqueado: boolean; limite_diario?: number }
+      > = {}
+
       try {
         const { data: carteirasData } = await supabase
           .from('carteiras')
-          .select('*')
+          .select('aluno_id, saldo, limite_diario, bloqueada')
           .in('aluno_id', alunoIds)
 
         if (carteirasData) {
           carteirasData.forEach((c: any) => {
-            const valSaldo = Number(
-              c.saldo ?? c.saldo_dinheiro ?? c.saldo_atual ?? c.valor ?? 0
-            )
-            const isBloqueado = Boolean(c.bloqueado || c.status === 'bloqueado')
             carteirasMap[String(c.aluno_id)] = {
-              saldo: valSaldo,
-              bloqueado: isBloqueado,
+              saldo: Number(c.saldo ?? 0),
+              bloqueado: Boolean(c.bloqueada),
+              limite_diario:
+                c.limite_diario !== undefined && c.limite_diario !== null
+                  ? Number(c.limite_diario)
+                  : undefined,
             }
           })
         }
@@ -249,14 +251,14 @@ export default function HomeScreen() {
       try {
         const { data: pedidosData } = await supabase
           .from('pedidos')
-          .select('aluno_id, valor_total, total, valor, status, itens_pedido(*, produtos(nome))')
+          .select('aluno_id, valor_total, status, itens_pedido(*, produtos(nome))')
           .in('aluno_id', alunoIds)
 
         if (pedidosData) {
           pedidosData.forEach((p: any) => {
             if (p.status === 'CANCELADO' || p.status === 'cancelado') return
             const aid = String(p.aluno_id)
-            const val = Number(p.valor_total ?? p.total ?? p.valor ?? 0)
+            const val = Number(p.valor_total ?? 0)
 
             totalSaidasMap[aid] = (totalSaidasMap[aid] || 0) + val
 
@@ -276,7 +278,7 @@ export default function HomeScreen() {
         console.log('Erro ao consultar pedidos:', e)
       }
 
-      // 6. Transações (apenas colunas existentes: aluno_id, valor, tipo)
+      // 6. Transações
       try {
         const { data: transacoesData } = await supabase
           .from('transacoes')
@@ -303,14 +305,13 @@ export default function HomeScreen() {
       const mapeados: Dependente[] = alunosLista.map((a) => {
         const aid = String(a.id)
         const infoCarteira = carteirasMap[aid]
-        const saldoFinal =
-          infoCarteira && infoCarteira.saldo !== undefined
-            ? infoCarteira.saldo
-            : Number(a.saldo ?? a.saldo_atual ?? 0)
-
-        const isBloqueado = Boolean(
-          infoCarteira?.bloqueado || a.bloqueado === true || a.cartao_bloqueado === true
-        )
+        const saldoFinal = infoCarteira ? infoCarteira.saldo : 0
+        const isBloqueado = Boolean(infoCarteira?.bloqueado)
+        const limiteFinal =
+          infoCarteira?.limite_diario !== undefined
+            ? infoCarteira.limite_diario
+            : Number(a.limite_diario || 0)
+        const ehTitular = a.tipo === 'responsavel'
 
         const saidas = totalSaidasMap[aid] || 0
         const entradas = totalEntradasMap[aid] || saldoFinal + saidas
@@ -328,21 +329,20 @@ export default function HomeScreen() {
           porcentagem: Math.round((item.quantidade / maxQtd) * 100),
         }))
 
-        const foto =
-          a.foto_facial_url || a.foto_url || a.avatar_url || a.foto || a.avatar || null
+        const foto = a.foto_facial_url || a.foto_url || a.avatar_url || null
 
         return {
           id: aid,
           nome: a.nome || 'Aluno',
           matricula: a.matricula,
-          escola_nome: a.escola_nome || a.escola || nomeEscolaResolvido,
+          escola_nome: nomeEscolaResolvido,
           turma: a.turma || '',
-          serie: a.serie || a.grau || (a.is_self ? 'Carteira Titular' : 'Aluno'),
+          serie: a.serie || (ehTitular ? 'Carteira Titular' : 'Aluno'),
           turno: a.turno || '',
           saldo: saldoFinal,
-          limite_diario: Number(a.limite_diario || 0),
+          limite_diario: limiteFinal,
           bloqueado: isBloqueado,
-          is_self: Boolean(a.is_self),
+          is_self: ehTitular,
           total_entradas: entradas,
           total_saidas: saidas,
           top_produtos: topProdutosFormatados,
@@ -393,13 +393,9 @@ export default function HomeScreen() {
   }
 
   const navegarPara = (rota: string) => {
-    const subRota = rota.replace('/(tabs)', '')
-    const destino = subRota.startsWith('/(tabs)') ? subRota : `/(tabs)${subRota}`
-    try {
-      router.push(destino as any)
-    } catch (error) {
-      console.warn('Erro ao navegar:', error)
-    }
+    const caminhoLimpo = rota.replace('/(tabs)', '').replace(/^\//, '')
+    const destino = caminhoLimpo ? `/(tabs)/${caminhoLimpo}` : '/(tabs)'
+    router.push(destino as any)
   }
 
   const entradasVal = alunoSelecionado?.total_entradas || 0
@@ -440,7 +436,7 @@ export default function HomeScreen() {
             { paddingTop: Math.max(insets.top, Platform.OS === 'web' ? 20 : 40) + 6 },
           ]}
         >
-          <View style={styles.topAccentCircle} />
+          <View style={styles.topAccentCircle} pointerEvents="none" />
 
           {/* Cabeçalho do Responsável */}
           <View style={styles.header}>
@@ -1019,6 +1015,7 @@ const styles = StyleSheet.create({
     marginTop: -16,
     paddingHorizontal: 20,
     paddingTop: 22,
+    zIndex: 2,
   },
   lowBalanceBanner: {
     flexDirection: 'row',

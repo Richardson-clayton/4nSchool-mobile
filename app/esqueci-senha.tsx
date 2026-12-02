@@ -18,6 +18,8 @@ import { useRouter } from 'expo-router'
 import { supabase } from '../src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 export default function ForgotPasswordScreen() {
   const router = useRouter()
   const { width } = useWindowDimensions()
@@ -29,10 +31,10 @@ export default function ForgotPasswordScreen() {
   const [error, setError] = useState<string | null>(null)
 
   const handleResetPassword = async () => {
-    const trimmedEmail = email.trim()
+    const trimmedEmail = email.trim().toLowerCase()
 
-    if (!trimmedEmail) {
-      const msg = 'Por favor, informe seu e-mail cadastrado.'
+    if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+      const msg = 'Por favor, informe um e-mail cadastrado válido.'
       setError(msg)
       if (!isWeb) Alert.alert('Atenção', msg)
       return
@@ -43,14 +45,15 @@ export default function ForgotPasswordScreen() {
     setSuccessMsg(null)
 
     try {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmedEmail)
-      if (resetError) throw resetError
+      await supabase.auth.resetPasswordForEmail(trimmedEmail)
 
-      const msg = 'Enviamos as instruções de redefinição para o seu e-mail.'
+      // Mensagem neutra para evitar enumeração de contas cadastradas (OWASP)
+      const msg =
+        'Se o e-mail estiver cadastrado, enviaremos as instruções de redefinição em instantes.'
       setSuccessMsg(msg)
-      if (!isWeb) Alert.alert('E-mail Enviado', msg)
-    } catch (err: unknown) {
-      const errorMsg = (err as Error)?.message || 'Ocorreu um erro ao tentar redefinir a senha.'
+      if (!isWeb) Alert.alert('Solicitação Recebida', msg)
+    } catch {
+      const errorMsg = 'Não foi possível processar sua solicitação no momento. Tente novamente.'
       setError(errorMsg)
       if (!isWeb) Alert.alert('Erro', errorMsg)
     } finally {

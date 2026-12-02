@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { View, ActivityIndicator, StyleSheet } from 'react-native'
-import { Stack, useRouter, useSegments } from 'expo-router'
+import { Stack, useRouter, useSegments, usePathname } from 'expo-router'
 import { supabase } from '../src/lib/supabase'
 import { Session } from '@supabase/supabase-js'
 
@@ -8,6 +8,7 @@ export default function RootLayout() {
   const [session, setSession] = useState<Session | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const segments = useSegments()
+  const pathname = usePathname()
   const router = useRouter()
 
   useEffect(() => {
@@ -44,17 +45,16 @@ export default function RootLayout() {
     const firstSegment = segments[0] as string | undefined
     const inTabsGroup = firstSegment === '(tabs)'
     const inPublicScreen =
-      !firstSegment ||
       firstSegment === 'index' ||
       firstSegment === 'cadastro' ||
       firstSegment === 'esqueci-senha'
 
     if (!session && inTabsGroup) {
       router.replace('/')
-    } else if (session && inPublicScreen) {
+    } else if (session && inPublicScreen && pathname === '/') {
       router.replace('/(tabs)')
     }
-  }, [session, segments, isLoading, router])
+  }, [session, segments, pathname, isLoading, router])
 
   if (isLoading) {
     return (

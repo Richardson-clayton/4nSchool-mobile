@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   View,
   Text,
@@ -13,7 +13,7 @@ import {
   StatusBar,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { supabase } from '../../src/lib/supabase'
+import { supabase } from '@/src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 import { useRouter } from 'expo-router'
 
@@ -106,6 +106,28 @@ function obterSegundaFeiraDaSemana(offsetSemanas = 0): Date {
   )
 }
 
+function verificarPrazoEncerrado(dataRefeicaoISO: string, horarioLimite?: string | null): boolean {
+  const agora = new Date()
+  const hojeISO = formatarDataLocalISO(agora)
+
+  if (dataRefeicaoISO < hojeISO) return true
+  if (dataRefeicaoISO > hojeISO) return false
+
+  const limiteStr = (horarioLimite || '10:30').slice(0, 5)
+  const [hh, mm] = limiteStr.split(':').map((n) => parseInt(n, 10))
+  if (isNaN(hh) || isNaN(mm)) return false
+
+  const limiteHoje = new Date(
+    agora.getFullYear(),
+    agora.getMonth(),
+    agora.getDate(),
+    hh,
+    mm,
+    0
+  )
+  return agora.getTime() > limiteHoje.getTime()
+}
+
 export default function AlmocoScreen() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
@@ -136,6 +158,7 @@ export default function AlmocoScreen() {
   const [carregandoCardapio, setCarregandoCardapio] = useState(false)
   const [enviandoPedido, setEnviandoPedido] = useState(false)
   const [cancelandoId, setCancelandoId] = useState<string | null>(null)
+  const pedidoLock = useRef(false)
 
   const mostrarAviso = (titulo: string, mensagem: string) => {
     if (Platform.OS === 'web') {
@@ -205,12 +228,14 @@ export default function AlmocoScreen() {
       ])
 
       const responsavelId = usuario?.id || perfil?.id || user.id
+      const idsBuscaResp = [...new Set([user.id, responsavelId])]
       const mapaAlunos = new Map<string, any>()
 
       const { data: diretos } = await supabase
         .from('alunos')
         .select('*')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', idsBuscaResp)
+        .eq('ativo', true)
         .order('nome', { ascending: true })
 
       if (diretos) {
@@ -218,8 +243,8 @@ export default function AlmocoScreen() {
       }
 
       const [vincPlural, vincSingular] = await Promise.allSettled([
-        supabase.from('responsaveis_alunos').select('aluno_id').eq('responsavel_id', responsavelId),
-        supabase.from('responsavel_aluno').select('aluno_id').eq('responsavel_id', responsavelId),
+        supabase.from('responsaveis_alunos').select('aluno_id').in('responsavel_id', idsBuscaResp),
+        supabase.from('responsavel_aluno').select('aluno_id').in('responsavel_id', idsBuscaResp),
       ])
 
       const idsExtras: string[] = []
@@ -236,6 +261,7 @@ export default function AlmocoScreen() {
           .from('alunos')
           .select('*')
           .in('id', idsNaoCarregados)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
         if (porIds) {
@@ -250,14 +276,14 @@ export default function AlmocoScreen() {
       if (alunoIds.length > 0) {
         const { data: carteirasData } = await supabase
           .from('carteiras')
-          .select('*')
+          .select('aluno_id, saldo, bloqueada')
           .in('aluno_id', alunoIds)
 
         if (carteirasData) {
           carteirasData.forEach((c: any) => {
             carteirasMap[String(c.aluno_id)] = {
-              saldo: Number(c.saldo ?? c.saldo_atual ?? 0),
-              bloqueada: Boolean(c.bloqueada || c.bloqueado || c.status === 'bloqueado'),
+              saldo: Number(c.saldo ?? 0),
+              bloqueada: Boolean(c.bloqueada),
             }
           })
         }
@@ -283,13 +309,8 @@ export default function AlmocoScreen() {
           usaCarteira: true,
           nome: a.nome || 'Aluno',
           subtitulo: a.turma || (a.matricula ? `Matrícula ${a.matricula}` : 'Aluno'),
-          saldo:
-            infoCarteira !== undefined
-              ? infoCarteira.saldo
-              : Number(a.saldo ?? a.saldo_atual ?? 0),
-          cartaoBloqueado: Boolean(
-            infoCarteira?.bloqueada || a.cartao_bloqueado === true || a.bloqueado === true
-          ),
+          saldo: infoCarteira ? infoCarteira.saldo : 0,
+          cartaoBloqueado: Boolean(infoCarteira?.bloqueada),
           restricoes: restricoesArr,
         })
       })
@@ -330,6 +351,7 @@ export default function AlmocoScreen() {
   }, [carregarConsumidores])
 
   const handleAtivarCarteiraPessoal = async () => {
+    if (ativandoCarteiraPessoal) return
     setAtivandoCarteiraPessoal(true)
     try {
       const {
@@ -339,7 +361,7 @@ export default function AlmocoScreen() {
 
       const { data: usuario } = await supabase
         .from('usuarios')
-        .select('id, nome, email, cpf, escola_id')
+        .select('id, nome, email, escola_id')
         .or(`id.eq.${user.id},email.eq.${user.email}`)
         .maybeSingle()
 
@@ -355,9 +377,8 @@ export default function AlmocoScreen() {
             responsavel_id: responsavelId,
             escola_id: usuario?.escola_id || null,
             tipo: 'responsavel',
-            is_self: true,
             turma: 'Carteira Pessoal',
-            saldo: 0,
+            ativo: true,
           },
         ])
         .select('id')
@@ -459,6 +480,11 @@ export default function AlmocoScreen() {
     () => cardapiosSemana.find((c) => c.data_refeicao === dataSelecionada) || null,
     [cardapiosSemana, dataSelecionada]
   )
+
+  const prazoPedidoEncerrado = useMemo(() => {
+    if (!cardapioDoDia) return true
+    return verificarPrazoEncerrado(dataSelecionada, cardapioDoDia.horario_limite)
+  }, [cardapioDoDia, dataSelecionada])
 
   useEffect(() => {
     async function carregarItensDoCardapio() {
@@ -622,7 +648,18 @@ export default function AlmocoScreen() {
   const valorTotalPedido = valorUnitarioPrato * quantidade
 
   const handleConfirmarPedidoAlmoco = async () => {
+    if (pedidoLock.current || enviandoPedido) return
     if (!cardapioDoDia || !consumidorSelecionado) return
+
+    if (verificarPrazoEncerrado(dataSelecionada, cardapioDoDia.horario_limite)) {
+      mostrarAviso(
+        'Horário Encerrado',
+        `O prazo da cozinha para pedidos deste dia (${
+          cardapioDoDia.horario_limite ? cardapioDoDia.horario_limite.slice(0, 5) : '10:30'
+        }) já foi encerrado.`
+      )
+      return
+    }
 
     if (consumidorSelecionado.cartaoBloqueado) {
       mostrarAviso('Carteira Bloqueada', 'O consumo desta carteira está bloqueado no momento.')
@@ -650,86 +687,101 @@ export default function AlmocoScreen() {
       return
     }
 
+    pedidoLock.current = true
     setEnviandoPedido(true)
 
     try {
-      let carteiraId: string | null = null
+      const { error: rpcError } = await supabase.rpc('confirmar_pedido_almoco_atomico', {
+        p_cardapio_id: cardapioDoDia.id,
+        p_aluno_id: consumidorSelecionado.usaCarteira ? consumidorSelecionado.id : null,
+        p_tipo_consumidor: consumidorSelecionado.tipo,
+        p_nome_consumidor: consumidorSelecionado.nome,
+        p_data_refeicao: dataSelecionada,
+        p_quantidade: quantidade,
+        p_itens_escolhidos: itensEscolhidosDetalhados,
+        p_observacoes: observacoes.trim() || null,
+        p_valor_unitario: valorUnitarioPrato,
+        p_valor_total: valorTotalPedido,
+      })
 
-      if (consumidorSelecionado.usaCarteira) {
-        const { data: carteira } = await supabase
-          .from('carteiras')
-          .select('id, saldo')
-          .eq('aluno_id', consumidorSelecionado.id)
-          .maybeSingle()
-
-        if (!carteira || Number(carteira.saldo) < valorTotalPedido) {
-          throw new Error('Saldo insuficiente na carteira selecionada.')
+      if (rpcError) {
+        if (
+          !rpcError.message?.toLowerCase().includes('function') &&
+          !rpcError.message?.toLowerCase().includes('not found')
+        ) {
+          throw rpcError
         }
 
-        carteiraId = String(carteira.id)
-        const novoSaldo = Number(carteira.saldo) - valorTotalPedido
+        let carteiraId: string | null = null
 
-        const { error: errSaldo } = await supabase
-          .from('carteiras')
-          .update({ saldo: novoSaldo })
-          .eq('id', carteira.id)
+        if (consumidorSelecionado.usaCarteira) {
+          const { data: carteira } = await supabase
+            .from('carteiras')
+            .select('id, saldo')
+            .eq('aluno_id', consumidorSelecionado.id)
+            .maybeSingle()
 
-        if (errSaldo) throw errSaldo
+          if (!carteira || Number(carteira.saldo) < valorTotalPedido) {
+            throw new Error('Saldo insuficiente na carteira selecionada.')
+          }
 
-        await supabase
-          .from('alunos')
-          .update({ saldo: novoSaldo })
-          .eq('id', consumidorSelecionado.id)
+          carteiraId = String(carteira.id)
+          const novoSaldo = Number(carteira.saldo) - valorTotalPedido
 
-        setConsumidores((prev) =>
-          prev.map((c) => (c.id === consumidorSelecionado.id ? { ...c, saldo: novoSaldo } : c))
-        )
+          const { error: errSaldo } = await supabase
+            .from('carteiras')
+            .update({ saldo: novoSaldo })
+            .eq('id', carteira.id)
+            .gte('saldo', valorTotalPedido)
 
-        await supabase.from('extrato').insert([
+          if (errSaldo) throw errSaldo
+
+          await supabase.from('extrato').insert([
+            {
+              carteira_id: carteira.id,
+              aluno_id: consumidorSelecionado.id,
+              tipo: 'debito',
+              valor: valorTotalPedido,
+              descricao: `Almoço (${dataSelecionada.split('-').reverse().join('/')}) - ${
+                cardapioDoDia.titulo
+              }`,
+            },
+          ])
+        }
+
+        const { error: errPedido } = await supabase.from('pedidos_almoco').insert([
           {
-            carteira_id: carteira.id,
-            aluno_id: consumidorSelecionado.id,
-            tipo: 'debito',
-            valor: valorTotalPedido,
-            descricao: `Almoço (${dataSelecionada.split('-').reverse().join('/')}) - ${
-              cardapioDoDia.titulo
-            }`,
+            escola_id: cardapioDoDia.escola_id || null,
+            cardapio_id: cardapioDoDia.id,
+            aluno_id: consumidorSelecionado.usaCarteira ? consumidorSelecionado.id : null,
+            carteira_id: carteiraId,
+            solicitante_id: userId || null,
+            tipo_consumidor: consumidorSelecionado.tipo,
+            nome_consumidor: consumidorSelecionado.nome,
+            data_refeicao: dataSelecionada,
+            quantidade,
+            itens_escolhidos: itensEscolhidosDetalhados,
+            observacoes: observacoes.trim() || null,
+            valor_unitario: valorUnitarioPrato,
+            valor_total: valorTotalPedido,
+            status: 'confirmado',
+          },
+        ])
+
+        if (errPedido) throw errPedido
+
+        const resumoPrato = itensEscolhidosDetalhados.map((i) => i.nome).join(', ')
+        await supabase.from('pedidos').insert([
+          {
+            aluno_id: consumidorSelecionado.usaCarteira ? consumidorSelecionado.id : null,
+            valor_total: valorTotalPedido,
+            status: 'pago',
+            observacoes: `ALMOÇO (${dataSelecionada.split('-').reverse().join('/')}) - ${
+              consumidorSelecionado.nome
+            }: ${resumoPrato}${observacoes.trim() ? ` | Obs: ${observacoes.trim()}` : ''}`,
           },
         ])
       }
-
-      const { error: errPedido } = await supabase.from('pedidos_almoco').insert([
-        {
-          escola_id: cardapioDoDia.escola_id || null,
-          cardapio_id: cardapioDoDia.id,
-          aluno_id: consumidorSelecionado.usaCarteira ? consumidorSelecionado.id : null,
-          carteira_id: carteiraId,
-          solicitante_id: userId || null,
-          tipo_consumidor: consumidorSelecionado.tipo,
-          nome_consumidor: consumidorSelecionado.nome,
-          data_refeicao: dataSelecionada,
-          quantidade,
-          itens_escolhidos: itensEscolhidosDetalhados,
-          observacoes: observacoes.trim() || null,
-          valor_unitario: valorUnitarioPrato,
-          valor_total: valorTotalPedido,
-          status: 'confirmado',
-        },
-      ])
-
-      if (errPedido) throw errPedido
-
-      const resumoPrato = itensEscolhidosDetalhados.map((i) => i.nome).join(', ')
-      await supabase.from('pedidos').insert([
-        {
-          aluno_id: consumidorSelecionado.usaCarteira ? consumidorSelecionado.id : null,
-          valor_total: valorTotalPedido,
-          status: 'pago',
-          observacoes: `ALMOÇO (${dataSelecionada.split('-').reverse().join('/')}) - ${
-            consumidorSelecionado.nome
-          }: ${resumoPrato}${observacoes.trim() ? ` | Obs: ${observacoes.trim()}` : ''}`,
-        },
-      ])
 
       mostrarAviso(
         'Almoço Confirmado!',
@@ -740,67 +792,107 @@ export default function AlmocoScreen() {
       )
       setObservacoes('')
       setQuantidade(1)
-      await carregarMeusPedidos()
+      await Promise.all([carregarConsumidores(), carregarMeusPedidos()])
     } catch (err: any) {
       mostrarAviso('Erro', err.message || 'Erro ao registrar pedido de almoço.')
     } finally {
       setEnviandoPedido(false)
+      pedidoLock.current = false
     }
   }
 
-  const handleCancelarPedido = async (pedido: PedidoAlmocoRow) => {
-    if (pedido.status !== 'confirmado') return
+  const executarCancelamentoPedido = async (pedido: PedidoAlmocoRow) => {
+    if (pedido.status !== 'confirmado' || cancelandoId) return
 
     setCancelandoId(pedido.id)
     try {
-      const { error } = await supabase
-        .from('pedidos_almoco')
-        .update({ status: 'cancelado' })
-        .eq('id', pedido.id)
+      const { error: rpcErr } = await supabase.rpc('cancelar_pedido_almoco_atomico', {
+        p_pedido_id: pedido.id,
+      })
 
-      if (error) throw error
+      if (rpcErr) {
+        if (
+          !rpcErr.message?.toLowerCase().includes('function') &&
+          !rpcErr.message?.toLowerCase().includes('not found')
+        ) {
+          throw rpcErr
+        }
 
-      if (pedido.aluno_id) {
-        const { data: carteira } = await supabase
-          .from('carteiras')
-          .select('id, saldo')
-          .eq('aluno_id', pedido.aluno_id)
-          .maybeSingle()
+        const { error } = await supabase
+          .from('pedidos_almoco')
+          .update({ status: 'cancelado' })
+          .eq('id', pedido.id)
+          .eq('status', 'confirmado')
 
-        if (carteira) {
-          const saldoEstornado = Number(carteira.saldo || 0) + Number(pedido.valor_total || 0)
-          await supabase
+        if (error) throw error
+
+        if (pedido.aluno_id) {
+          const { data: carteira } = await supabase
             .from('carteiras')
-            .update({ saldo: saldoEstornado })
-            .eq('id', carteira.id)
+            .select('id, saldo')
+            .eq('aluno_id', pedido.aluno_id)
+            .maybeSingle()
 
-          await supabase.from('alunos').update({ saldo: saldoEstornado }).eq('id', pedido.aluno_id)
+          if (carteira) {
+            const saldoEstornado = Number(carteira.saldo || 0) + Number(pedido.valor_total || 0)
+            await supabase
+              .from('carteiras')
+              .update({ saldo: saldoEstornado })
+              .eq('id', carteira.id)
 
-          await supabase.from('extrato').insert([
-            {
-              carteira_id: carteira.id,
-              aluno_id: pedido.aluno_id,
-              tipo: 'credito',
-              valor: Number(pedido.valor_total || 0),
-              descricao: `Estorno Almoço Cancelado (${pedido.data_refeicao
-                .split('-')
-                .reverse()
-                .join('/')})`,
-            },
-          ])
-
-          setConsumidores((prev) =>
-            prev.map((c) => (c.id === pedido.aluno_id ? { ...c, saldo: saldoEstornado } : c))
-          )
+            await supabase.from('extrato').insert([
+              {
+                carteira_id: carteira.id,
+                aluno_id: pedido.aluno_id,
+                tipo: 'credito',
+                valor: Number(pedido.valor_total || 0),
+                descricao: `Estorno Almoço Cancelado (${pedido.data_refeicao
+                  .split('-')
+                  .reverse()
+                  .join('/')})`,
+              },
+            ])
+          }
         }
       }
 
       mostrarAviso('Cancelado', 'Pedido de almoço cancelado e valor estornado para a carteira.')
-      await carregarMeusPedidos()
+      await Promise.all([carregarConsumidores(), carregarMeusPedidos()])
     } catch {
       mostrarAviso('Erro', 'Não foi possível cancelar este pedido no momento.')
     } finally {
       setCancelandoId(null)
+    }
+  }
+
+  const handleCancelarPedido = (pedido: PedidoAlmocoRow) => {
+    const cardapioRelacionado = cardapiosSemana.find((c) => c.id === pedido.cardapio_id)
+    if (verificarPrazoEncerrado(pedido.data_refeicao, cardapioRelacionado?.horario_limite)) {
+      mostrarAviso(
+        'Cancelamento Indisponível',
+        'O prazo para cancelamento desta refeição já foi encerrado pela cozinha.'
+      )
+      return
+    }
+
+    const msg = `Deseja cancelar o almoço de ${pedido.nome_consumidor.split(' ')[0]} do dia ${pedido.data_refeicao
+      .split('-')
+      .reverse()
+      .join('/')} e estornar ${formatarMoeda(Number(pedido.valor_total || 0))}?`
+
+    if (Platform.OS === 'web') {
+      if (confirm(msg)) {
+        executarCancelamentoPedido(pedido)
+      }
+    } else {
+      Alert.alert('Cancelar Almoço', msg, [
+        { text: 'Manter Pedido', style: 'cancel' },
+        {
+          text: 'Sim, Cancelar e Estornar',
+          style: 'destructive',
+          onPress: () => executarCancelamentoPedido(pedido),
+        },
+      ])
     }
   }
 
@@ -1046,11 +1138,20 @@ export default function AlmocoScreen() {
                     </Text>
                     {cardapioDoDia.horario_limite ? (
                       <Text style={styles.menuBannerLimit}>
-                        Até {cardapioDoDia.horario_limite.slice(0, 5)}
+                        Pedidos até {cardapioDoDia.horario_limite.slice(0, 5)}
                       </Text>
                     ) : null}
                   </View>
                 </View>
+
+                {prazoPedidoEncerrado && (
+                  <View style={styles.closedBanner}>
+                    <Ionicons name="time-outline" size={18} color="#BE123C" />
+                    <Text style={styles.closedBannerText}>
+                      O prazo da cozinha para encomendar o almoço deste dia já foi encerrado.
+                    </Text>
+                  </View>
+                )}
 
                 {gruposDeOpcoes.map((grp) => {
                   const escolhidosNoGrupo = escolhasPorGrupo[grp.grupo] || []
@@ -1176,9 +1277,15 @@ export default function AlmocoScreen() {
                   </View>
 
                   <TouchableOpacity
-                    style={[styles.confirmBtn, enviandoPedido && { opacity: 0.6 }]}
+                    style={[
+                      styles.confirmBtn,
+                      (enviandoPedido || prazoPedidoEncerrado) && {
+                        opacity: 0.55,
+                        backgroundColor: '#94A3B8',
+                      },
+                    ]}
                     onPress={handleConfirmarPedidoAlmoco}
-                    disabled={enviandoPedido}
+                    disabled={enviandoPedido || prazoPedidoEncerrado}
                     activeOpacity={0.85}
                   >
                     {enviandoPedido ? (
@@ -1186,7 +1293,9 @@ export default function AlmocoScreen() {
                     ) : (
                       <>
                         <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                        <Text style={styles.confirmBtnText}>CONFIRMAR ALMOÇO</Text>
+                        <Text style={styles.confirmBtnText}>
+                          {prazoPedidoEncerrado ? 'PRAZO ENCERRADO' : 'CONFIRMAR ALMOÇO'}
+                        </Text>
                       </>
                     )}
                   </TouchableOpacity>
@@ -1205,6 +1314,11 @@ export default function AlmocoScreen() {
                 <View style={{ gap: 10 }}>
                   {meusPedidos.map((ped) => {
                     const cancelado = ped.status === 'cancelado'
+                    const cardapioPed = cardapiosSemana.find((c) => c.id === ped.cardapio_id)
+                    const podeCancelar =
+                      ped.status === 'confirmado' &&
+                      !verificarPrazoEncerrado(ped.data_refeicao, cardapioPed?.horario_limite)
+
                     return (
                       <View
                         key={ped.id}
@@ -1226,11 +1340,11 @@ export default function AlmocoScreen() {
                             : 'Refeição padrão'}
                         </Text>
 
-                        <View style={[styles.cardHeaderBetween, { marginTop: 8 }]}>
+                        <View style={[styles.cardHeaderBetween, { marginTop: 8, marginBottom: 0 }]}>
                           <Text style={styles.orderPrice}>
                             {formatarMoeda(Number(ped.valor_total || 0))}
                           </Text>
-                          {ped.status === 'confirmado' && (
+                          {podeCancelar && (
                             <TouchableOpacity
                               style={styles.cancelOrderBtn}
                               disabled={cancelandoId === ped.id}
@@ -1444,6 +1558,23 @@ const styles = StyleSheet.create({
   },
   menuBannerPrice: { fontSize: 15, fontWeight: '900', color: '#FFFFFF' },
   menuBannerLimit: { fontSize: 11, fontWeight: '700', color: '#DBEAFE' },
+  closedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFF1F2',
+    borderColor: '#FECDD3',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 14,
+  },
+  closedBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#BE123C',
+  },
   groupTitle: { fontSize: 14, fontWeight: '900', color: '#0F172A' },
   groupSub: { fontSize: 11, color: '#64748B' },
   reqBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 },

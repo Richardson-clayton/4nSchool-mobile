@@ -35,6 +35,14 @@ interface Dependente {
   alergias?: string | null
 }
 
+function obterDataHojeISO(): string {
+  const hoje = new Date()
+  const ano = hoje.getFullYear()
+  const mes = String(hoje.getMonth() + 1).padStart(2, '0')
+  const dia = String(hoje.getDate()).padStart(2, '0')
+  return `${ano}-${mes}-${dia}`
+}
+
 export default function CheckoutScreen() {
   const router = useRouter()
   const params = useLocalSearchParams()
@@ -60,6 +68,7 @@ export default function CheckoutScreen() {
     [itensCarrinho]
   )
 
+  const [responsavelAuthId, setResponsavelAuthId] = useState<string | null>(null)
   const [dependentes, setDependentes] = useState<Dependente[]>([])
   const [alunoSelecionado, setAlunoSelecionado] = useState<Dependente | null>(null)
   const [tipoEntrega, setTipoEntrega] = useState<'cantina' | 'sala'>('cantina')
@@ -87,6 +96,8 @@ export default function CheckoutScreen() {
         } = await supabase.auth.getUser()
         if (!user) return
 
+        setResponsavelAuthId(user.id)
+
         const { data: perfil } = await supabase
           .from('perfis')
           .select('id')
@@ -94,67 +105,87 @@ export default function CheckoutScreen() {
           .maybeSingle()
 
         const responsavelId = perfil?.id || user.id
-
-        let alunosLista: any[] = []
+        const idsBuscaResp = [...new Set([user.id, responsavelId])]
+        const mapaAlunos = new Map<string, any>()
 
         const { data: diretos } = await supabase
           .from('alunos')
           .select('*')
-          .eq('responsavel_id', responsavelId)
+          .in('responsavel_id', idsBuscaResp)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
-        if (diretos && diretos.length > 0) {
-          alunosLista = diretos
-        } else {
-          const { data: vinculos } = await supabase
-            .from('responsaveis_alunos')
-            .select('aluno_id')
-            .eq('responsavel_id', responsavelId)
+        if (diretos) {
+          diretos.forEach((a: any) => mapaAlunos.set(String(a.id), a))
+        }
 
-          if (vinculos && vinculos.length > 0) {
-            const ids = vinculos.map((v: { aluno_id: string }) => v.aluno_id)
-            const { data: porIds } = await supabase
-              .from('alunos')
-              .select('*')
-              .in('id', ids)
-              .order('nome', { ascending: true })
+        const [vincPlural, vincSingular] = await Promise.allSettled([
+          supabase.from('responsaveis_alunos').select('aluno_id').in('responsavel_id', idsBuscaResp),
+          supabase.from('responsavel_aluno').select('aluno_id').in('responsavel_id', idsBuscaResp),
+        ])
 
-            if (porIds) alunosLista = porIds
+        const idsExtras: string[] = []
+        if (vincPlural.status === 'fulfilled' && vincPlural.value.data) {
+          vincPlural.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+        }
+        if (vincSingular.status === 'fulfilled' && vincSingular.value.data) {
+          vincSingular.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+        }
+
+        const idsNaoCarregados = [...new Set(idsExtras)].filter((id) => !mapaAlunos.has(id))
+        if (idsNaoCarregados.length > 0) {
+          const { data: porIds } = await supabase
+            .from('alunos')
+            .select('*')
+            .in('id', idsNaoCarregados)
+            .eq('ativo', true)
+            .order('nome', { ascending: true })
+
+          if (porIds) {
+            porIds.forEach((a: any) => mapaAlunos.set(String(a.id), a))
           }
         }
 
+        const alunosLista = Array.from(mapaAlunos.values())
+
         if (alunosLista.length > 0) {
           const alunoIds = alunosLista.map((a) => a.id)
-          const { data: carteirasData } = await supabase
-            .from('carteiras')
-            .select('*')
-            .in('aluno_id', alunoIds)
+          const [{ data: carteirasData }, { data: restricoesData }] = await Promise.all([
+            supabase
+              .from('carteiras')
+              .select('aluno_id, saldo, bloqueada')
+              .in('aluno_id', alunoIds),
+            supabase
+              .from('restricoes_alimentares')
+              .select('aluno_id, tipo, descricao')
+              .in('aluno_id', alunoIds)
+              .eq('ativo', true)
+              .neq('tipo', 'Bloqueio de Categoria'),
+          ])
+
+          const restricoesPorAluno: Record<string, string[]> = {}
+          ;(restricoesData || []).forEach((r: any) => {
+            const aid = String(r.aluno_id)
+            if (!restricoesPorAluno[aid]) restricoesPorAluno[aid] = []
+            if (r.descricao) restricoesPorAluno[aid].push(String(r.descricao).trim())
+          })
 
           const mapeados: Dependente[] = alunosLista.map((a: any) => {
+            const aid = String(a.id)
             const carteira = carteirasData?.find(
-              (c: any) => String(c.aluno_id) === String(a.id)
+              (c: any) => String(c.aluno_id) === aid
             )
-            const saldoReal = Number(
-              carteira?.saldo ??
-                carteira?.saldo_dinheiro ??
-                carteira?.saldo_atual ??
-                a.saldo ??
-                a.saldo_atual ??
-                0
-            )
-            const isBloqueado = Boolean(
-              carteira?.bloqueado ||
-                carteira?.status === 'bloqueado' ||
-                a?.bloqueado === true
-            )
+            const saldoReal = Number(carteira?.saldo ?? 0)
+            const isBloqueado = Boolean(carteira?.bloqueada)
+            const alergiasTexto = (restricoesPorAluno[aid] || []).join(', ')
 
             return {
-              id: a.id,
+              id: aid,
               nome: a.nome,
               turma: a.turma || 'Geral',
               saldo: saldoReal,
               bloqueado: isBloqueado,
-              alergias: a.alergias || a.restricoes_alimentares || null,
+              alergias: alergiasTexto || null,
             }
           })
 
@@ -177,7 +208,7 @@ export default function CheckoutScreen() {
       return
     }
 
-    if (!alunoSelecionado) {
+    if (!alunoSelecionado || !responsavelAuthId) {
       mostrarAviso('Atenção', 'Selecione o dependente que receberá o lanche.')
       return
     }
@@ -185,28 +216,30 @@ export default function CheckoutScreen() {
     if (alunoSelecionado.bloqueado) {
       mostrarAviso(
         'Carteira Bloqueada',
-        `A carteira de ${alunoSelecionado.nome} está bloqueada. Desbloqueie na aba Cartões para concluir o pedido.`
+        `A carteira de ${alunoSelecionado.nome} está bloqueada. Desbloqueie na aba Dependentes para concluir o pedido.`
       )
       return
     }
 
     if (formaPagamento === 'carteira') {
       if (alunoSelecionado.saldo < totalPedido) {
+        const falta = Math.max(10, totalPedido - alunoSelecionado.saldo)
         const msg = `O aluno ${alunoSelecionado.nome} possui R$ ${alunoSelecionado.saldo
           .toFixed(2)
           .replace('.', ',')} de saldo. Deseja realizar uma recarga agora?`
 
+        const irParaRecarga = () =>
+          router.push({
+            pathname: '/(tabs)/recarregar' as any,
+            params: { valor: falta.toFixed(2), alunoId: alunoSelecionado.id },
+          })
+
         if (Platform.OS === 'web') {
-          if (confirm(msg)) {
-            router.push('/(tabs)/recarregar' as any)
-          }
+          if (confirm(msg)) irParaRecarga()
         } else {
           Alert.alert('Saldo Insuficiente', msg, [
             { text: 'Cancelar', style: 'cancel' },
-            {
-              text: 'Recarregar Agora',
-              onPress: () => router.push('/(tabs)/recarregar' as any),
-            },
+            { text: 'Recarregar Agora', onPress: irParaRecarga },
           ])
         }
         return
@@ -238,9 +271,9 @@ export default function CheckoutScreen() {
       setModalSenhaVisible(true)
     } else if (formaPagamento === 'pix') {
       router.push({
-        pathname: '/(tabs)/recarregar',
+        pathname: '/(tabs)/recarregar' as any,
         params: { valor: totalPedido.toFixed(2), alunoId: alunoSelecionado.id },
-      } as any)
+      })
     } else {
       mostrarAviso('Cartão de Crédito', 'Pagamento via cartão disponível na tela de recarga.')
     }
@@ -283,13 +316,28 @@ export default function CheckoutScreen() {
   }
 
   const executarVenda = async () => {
+    if (!alunoSelecionado || !responsavelAuthId) return
+
     try {
       setProcessando(true)
-      const { error } = await supabase.rpc('processar_venda_mobile', {
-        p_aluno_id: alunoSelecionado?.id,
-        p_itens: itensCarrinho,
-        p_total: totalPedido,
-        p_tipo_entrega: tipoEntrega,
+      const itensPayload = itensCarrinho.map((item) => ({
+        produto_id: item.id,
+        combo_id: null,
+        quantidade: Number(item.quantidade),
+        preco_unitario: Number(item.preco),
+        observacao: null,
+      }))
+
+      const obsEntrega =
+        tipoEntrega === 'sala' ? 'ENTREGA NA SALA' : 'RETIRAR NA CANTINA'
+
+      const { error } = await supabase.rpc('realizar_pedido_mobile', {
+        p_aluno_id: alunoSelecionado.id,
+        p_responsavel_id: responsavelAuthId,
+        p_itens: itensPayload,
+        p_modalidade: 'direto',
+        p_data_retirada: obterDataHojeISO(),
+        p_observacao: obsEntrega,
       })
 
       if (error) throw error

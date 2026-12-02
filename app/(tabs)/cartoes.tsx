@@ -16,7 +16,7 @@ import {
 } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { supabase } from '../../src/lib/supabase'
+import { supabase } from '@/src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 
 interface CartaoAluno {
@@ -36,6 +36,25 @@ interface CartaoAluno {
   saldo: number
 }
 
+const PINS_FRACOS = new Set([
+  '0000',
+  '1111',
+  '2222',
+  '3333',
+  '4444',
+  '5555',
+  '6666',
+  '7777',
+  '8888',
+  '9999',
+  '1234',
+  '4321',
+  '12345',
+  '123456',
+  '654321',
+  '000000',
+])
+
 export default function CartoesScreen() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
@@ -45,10 +64,8 @@ export default function CartoesScreen() {
   const [refreshing, setRefreshing] = useState(false)
   const [atualizandoId, setAtualizandoId] = useState<string | null>(null)
 
-  // Modal Passe QR Code
   const [qrModalAluno, setQrModalAluno] = useState<CartaoAluno | null>(null)
 
-  // Modal Senha / PIN do Totem
   const [pinModalAluno, setPinModalAluno] = useState<CartaoAluno | null>(null)
   const [novoPin, setNovoPin] = useState('')
   const [confirmarPin, setConfirmarPin] = useState('')
@@ -92,40 +109,64 @@ export default function CartoesScreen() {
       } = await supabase.auth.getUser()
       if (!user) return
 
-      const { data: perfil } = await supabase
-        .from('perfis')
-        .select('id')
-        .eq('id', user.id)
-        .maybeSingle()
+      const [{ data: perfil }, { data: usuario }] = await Promise.all([
+        supabase.from('perfis').select('id').eq('id', user.id).maybeSingle(),
+        supabase
+          .from('usuarios')
+          .select('id')
+          .or(`id.eq.${user.id},email.eq.${user.email}`)
+          .maybeSingle(),
+      ])
 
-      const responsavelId = perfil?.id || user.id
-      let alunosLista: any[] = []
+      const responsavelId = usuario?.id || perfil?.id || user.id
+      const idsBuscaResp = [...new Set([user.id, responsavelId])]
+      const mapaAlunos = new Map<string, any>()
 
       const { data: diretos } = await supabase
         .from('alunos')
         .select('*')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', idsBuscaResp)
+        .eq('ativo', true)
         .order('nome', { ascending: true })
 
-      if (diretos && diretos.length > 0) {
-        alunosLista = diretos
-      } else {
-        const { data: vinculos } = await supabase
+      if (diretos) {
+        diretos.forEach((a: any) => mapaAlunos.set(String(a.id), a))
+      }
+
+      const [vincPlural, vincSingular] = await Promise.allSettled([
+        supabase
           .from('responsaveis_alunos')
           .select('aluno_id')
-          .eq('responsavel_id', responsavelId)
+          .in('responsavel_id', idsBuscaResp),
+        supabase
+          .from('responsavel_aluno')
+          .select('aluno_id')
+          .in('responsavel_id', idsBuscaResp),
+      ])
 
-        if (vinculos && vinculos.length > 0) {
-          const ids = vinculos.map((v: { aluno_id: string }) => v.aluno_id)
-          const { data: porIds } = await supabase
-            .from('alunos')
-            .select('*')
-            .in('id', ids)
-            .order('nome', { ascending: true })
+      const idsExtras: string[] = []
+      if (vincPlural.status === 'fulfilled' && vincPlural.value.data) {
+        vincPlural.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+      }
+      if (vincSingular.status === 'fulfilled' && vincSingular.value.data) {
+        vincSingular.value.data.forEach((v: any) => idsExtras.push(String(v.aluno_id)))
+      }
 
-          if (porIds) alunosLista = porIds
+      const idsNaoCarregados = [...new Set(idsExtras)].filter((id) => !mapaAlunos.has(id))
+      if (idsNaoCarregados.length > 0) {
+        const { data: porIds } = await supabase
+          .from('alunos')
+          .select('*')
+          .in('id', idsNaoCarregados)
+          .eq('ativo', true)
+          .order('nome', { ascending: true })
+
+        if (porIds) {
+          porIds.forEach((a: any) => mapaAlunos.set(String(a.id), a))
         }
       }
+
+      const alunosLista = Array.from(mapaAlunos.values())
 
       if (alunosLista.length > 0) {
         const alunoIds = alunosLista.map((a) => a.id)
@@ -149,6 +190,7 @@ export default function CartoesScreen() {
 
           const isBloqueado = Boolean(
             carteira?.bloqueado ||
+              carteira?.bloqueada ||
               carteira?.status === 'bloqueado' ||
               aluno?.cartao_bloqueado === true ||
               aluno?.bloqueado === true
@@ -158,8 +200,6 @@ export default function CartoesScreen() {
             carteira?.saldo ??
               carteira?.saldo_dinheiro ??
               carteira?.saldo_atual ??
-              aluno?.saldo ??
-              aluno?.saldo_atual ??
               0
           )
 
@@ -172,7 +212,7 @@ export default function CartoesScreen() {
             carteira?.pin ||
             ''
 
-          const temPin = Boolean(String(pinSalvo).trim().length >= 4)
+          const temPin = Boolean(String(pinSalvo).trim().length >= 4 || aluno?.tem_pin)
           const foto = aluno?.foto_facial_url || aluno?.foto_url || aluno?.avatar_url || null
           const temFacial =
             typeof aluno?.facial_ativa === 'boolean'
@@ -244,7 +284,7 @@ export default function CartoesScreen() {
       if (item.carteira_id) {
         await supabase
           .from('carteiras')
-          .update({ bloqueado: novoEstado })
+          .update({ bloqueada: novoEstado })
           .eq('id', item.carteira_id)
       }
 
@@ -276,7 +316,7 @@ export default function CartoesScreen() {
     if (novoStatusFacial && !item.foto_url) {
       mostrarAviso(
         'Foto Necessária',
-        `Cadastre a foto facial de ${item.aluno_nome.split(' ')[0]} na aba Alunos ou pelo Portal Web para ativar o reconhecimento facial.`
+        `Cadastre a foto facial de ${item.aluno_nome.split(' ')[0]} na secretaria ou pelo Portal Web para ativar o reconhecimento facial.`
       )
       return
     }
@@ -303,12 +343,20 @@ export default function CartoesScreen() {
   }
 
   const handleSalvarPin = async () => {
-    if (!pinModalAluno) return
+    if (!pinModalAluno || salvandoPin) return
     const pinLimpo = novoPin.replace(/\D/g, '')
     const confLimpo = confirmarPin.replace(/\D/g, '')
 
     if (pinLimpo.length < 4 || pinLimpo.length > 6) {
       mostrarAviso('Senha Inválida', 'A senha de consumo deve conter entre 4 e 6 números.')
+      return
+    }
+
+    if (PINS_FRACOS.has(pinLimpo)) {
+      mostrarAviso(
+        'PIN Muito Simples',
+        'Evite sequências óbvias como 1234 ou números repetidos (ex: 0000) para proteger o saldo do aluno no Totem.'
+      )
       return
     }
 
@@ -319,15 +367,22 @@ export default function CartoesScreen() {
 
     setSalvandoPin(true)
     try {
-      const salvou = await atualizarColunaResiliente(pinModalAluno.aluno_id, [
-        { pin_consumo: pinLimpo },
-        { senha_consumo: pinLimpo },
-        { senha_totem: pinLimpo },
-        { pin: pinLimpo },
-      ])
+      const { error: rpcError } = await supabase.rpc('definir_pin_dependente', {
+        p_aluno_id: pinModalAluno.aluno_id,
+        p_novo_pin: pinLimpo,
+      })
 
-      if (!salvou) {
-        throw new Error('Não foi possível salvar a senha no cadastro do aluno.')
+      if (rpcError) {
+        const salvou = await atualizarColunaResiliente(pinModalAluno.aluno_id, [
+          { pin_consumo: pinLimpo },
+          { senha_consumo: pinLimpo },
+          { senha_totem: pinLimpo },
+          { pin: pinLimpo },
+        ])
+
+        if (!salvou) {
+          throw new Error('Não foi possível salvar a senha no cadastro do aluno.')
+        }
       }
 
       setCartoes((prev) =>
@@ -427,7 +482,6 @@ export default function CartoesScreen() {
                   </Text>
                 </View>
 
-                {/* Botões de Configuração Facial e Senha PIN */}
                 <View style={styles.credentialsRow}>
                   <TouchableOpacity
                     style={styles.credentialPill}

@@ -130,6 +130,13 @@ function normalizarDataNascimento(valor: string): string {
   return limpo
 }
 
+function obterDataLocalISO(date = new Date()): string {
+  const ano = date.getFullYear()
+  const mes = String(date.getMonth() + 1).padStart(2, '0')
+  const dia = String(date.getDate()).padStart(2, '0')
+  return `${ano}-${mes}-${dia}`
+}
+
 export default function DependentesScreen() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
@@ -181,7 +188,7 @@ export default function DependentesScreen() {
   const [vinculandoAluno, setVinculandoAluno] = useState(false)
   const [erroVincular, setErroVincular] = useState('')
 
-  // Modal Transferência & Reembolso (Idêntico ao Portal Web)
+  // Modal Transferência & Reembolso
   const [modalFinanceiroVisible, setModalFinanceiroVisible] = useState(false)
   const [abaFinanceira, setAbaFinanceira] = useState<'reembolso' | 'transferencia'>('reembolso')
 
@@ -244,7 +251,7 @@ export default function DependentesScreen() {
           } else {
             listaItens = [
               {
-                nome: p.descricao || 'Lanche Variado',
+                nome: p.observacao || p.descricao || 'Lanche Variado',
                 quantidade: 1,
                 preco_unitario: Number(p.valor_total ?? p.total ?? p.valor ?? 0),
               },
@@ -303,23 +310,25 @@ export default function DependentesScreen() {
       }
 
       const responsavelId = usuario?.id || perfil?.id || user.id
+      const idsBuscaResp = [...new Set([user.id, responsavelId])]
       const mapaAlunos = new Map<string, any>()
 
       // 1. Busca alunos diretos
       const { data: diretos } = await supabase
         .from('alunos')
         .select('*')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', idsBuscaResp)
+        .eq('ativo', true)
         .order('nome', { ascending: true })
 
       if (diretos) {
         diretos.forEach((a: any) => mapaAlunos.set(String(a.id), a))
       }
 
-      // 2. Busca vínculos nas tabelas pivô (plural e singular)
+      // 2. Busca vínculos nas tabelas pivô
       const [vincPlural, vincSingular] = await Promise.allSettled([
-        supabase.from('responsaveis_alunos').select('aluno_id').eq('responsavel_id', responsavelId),
-        supabase.from('responsavel_aluno').select('aluno_id').eq('responsavel_id', responsavelId),
+        supabase.from('responsaveis_alunos').select('aluno_id').in('responsavel_id', idsBuscaResp),
+        supabase.from('responsavel_aluno').select('aluno_id').in('responsavel_id', idsBuscaResp),
       ])
 
       const idsExtras: string[] = []
@@ -336,6 +345,7 @@ export default function DependentesScreen() {
           .from('alunos')
           .select('*')
           .in('id', idsNaoCarregados)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
         if (porIds) {
@@ -350,6 +360,7 @@ export default function DependentesScreen() {
         const { data: solData } = await supabase
           .from('solicitacoes_reembolso')
           .select('*')
+          .in('responsavel_id', idsBuscaResp)
           .order('created_at', { ascending: false })
           .limit(20)
         setSolicitacoesReembolso((solData as SolicitacaoReembolsoRow[]) || [])
@@ -365,33 +376,62 @@ export default function DependentesScreen() {
 
       const alunoIds = alunosLista.map((a: any) => a.id)
 
+      const [{ data: carteirasData }, { data: restricoesData }] = await Promise.all([
+        supabase
+          .from('carteiras')
+          .select('id, aluno_id, saldo, limite_diario, gasto_hoje, data_reset_gasto, bloqueada')
+          .in('aluno_id', alunoIds),
+        supabase
+          .from('restricoes_alimentares')
+          .select('id, aluno_id, tipo, descricao, ativo')
+          .in('aluno_id', alunoIds)
+          .eq('ativo', true),
+      ])
+
       const carteirasMap: Record<
         string,
-        { saldo: number; limite_diario: number; bloqueada: boolean }
-      > = {}
-      try {
-        const { data: carteirasData } = await supabase
-          .from('carteiras')
-          .select('*')
-          .in('aluno_id', alunoIds)
-
-        if (carteirasData) {
-          carteirasData.forEach((c: any) => {
-            const valSaldo = Number(c.saldo ?? c.saldo_dinheiro ?? c.saldo_atual ?? c.valor ?? 0)
-            const valLimite = Number(c.limite_diario ?? c.limite ?? 0)
-            const isBloq = Boolean(c.bloqueada || c.bloqueado || c.status === 'bloqueado')
-            carteirasMap[String(c.aluno_id)] = {
-              saldo: valSaldo,
-              limite_diario: valLimite,
-              bloqueada: isBloq,
-            }
-          })
+        {
+          saldo: number
+          limite_diario: number
+          bloqueada: boolean
+          gasto_hoje: number
+          data_reset_gasto: string | null
         }
-      } catch (e) {
-        console.log('Erro ao consultar carteiras:', e)
+      > = {}
+
+      if (carteirasData) {
+        carteirasData.forEach((c: any) => {
+          carteirasMap[String(c.aluno_id)] = {
+            saldo: Number(c.saldo ?? 0),
+            limite_diario: Number(c.limite_diario ?? 0),
+            bloqueada: Boolean(c.bloqueada),
+            gasto_hoje: Number(c.gasto_hoje ?? 0),
+            data_reset_gasto: c.data_reset_gasto || null,
+          }
+        })
       }
 
-      const hojeIso = new Date().toISOString().split('T')[0]
+      const restricoesMap: Record<string, { padroes: string[]; livres: string[] }> = {}
+      const nomesPadraoSet = new Set(RESTRICOES_PADRAO.map((r) => r.nome))
+
+      if (restricoesData) {
+        restricoesData.forEach((r: any) => {
+          const aid = String(r.aluno_id)
+          if (!restricoesMap[aid]) {
+            restricoesMap[aid] = { padroes: [], livres: [] }
+          }
+          const desc = String(r.descricao || '').trim()
+          if (!desc) return
+
+          if (nomesPadraoSet.has(desc)) {
+            restricoesMap[aid].padroes.push(desc)
+          } else {
+            restricoesMap[aid].livres.push(desc)
+          }
+        })
+      }
+
+      const hojeIso = obterDataLocalISO()
       const primeiroDiaMes = new Date(
         new Date().getFullYear(),
         new Date().getMonth(),
@@ -404,18 +444,22 @@ export default function DependentesScreen() {
       try {
         const { data: pedidosMes } = await supabase
           .from('pedidos')
-          .select('aluno_id, valor_total, total, valor, created_at')
+          .select('aluno_id, valor_total, created_at, status')
           .in('aluno_id', alunoIds)
+          .neq('status', 'cancelado')
           .gte('created_at', primeiroDiaMes)
 
         if (pedidosMes) {
           pedidosMes.forEach((p: any) => {
             const aid = String(p.aluno_id)
-            const val = Number(p.valor_total ?? p.total ?? p.valor ?? 0)
+            const val = Number(p.valor_total ?? 0)
             gastosMesMap[aid] = (gastosMesMap[aid] || 0) + val
 
-            if (p.created_at && p.created_at.startsWith(hojeIso)) {
-              gastosHojeMap[aid] = (gastosHojeMap[aid] || 0) + val
+            if (p.created_at) {
+              const dataPedidoLocal = obterDataLocalISO(new Date(p.created_at))
+              if (dataPedidoLocal === hojeIso) {
+                gastosHojeMap[aid] = (gastosHojeMap[aid] || 0) + val
+              }
             }
           })
         }
@@ -426,51 +470,39 @@ export default function DependentesScreen() {
       const mapeados: Dependente[] = alunosLista.map((a: any) => {
         const aid = String(a.id)
         const infoCarteira = carteirasMap[aid]
+        const infoRestr = restricoesMap[aid] || { padroes: [], livres: [] }
 
-        const saldoFinal =
-          infoCarteira && infoCarteira.saldo !== undefined
-            ? infoCarteira.saldo
-            : Number(a.saldo ?? a.saldo_atual ?? 0)
+        const saldoFinal = infoCarteira ? infoCarteira.saldo : 0
+        const limiteFinal = infoCarteira
+          ? infoCarteira.limite_diario
+          : Number(a.limite_diario ?? 0)
+        const bloqueadoFinal = Boolean(infoCarteira?.bloqueada)
 
-        const limiteFinal =
-          infoCarteira && infoCarteira.limite_diario !== undefined
-            ? infoCarteira.limite_diario
-            : Number(a.limite_diario ?? a.limite ?? 0)
+        const gastoHojeCarteira =
+          infoCarteira && infoCarteira.data_reset_gasto === hojeIso
+            ? infoCarteira.gasto_hoje
+            : 0
+        const gastoHojeFinal = Math.max(gastoHojeCarteira, gastosHojeMap[aid] || 0)
 
-        const bloqueadoFinal = Boolean(
-          infoCarteira?.bloqueada || a.cartao_bloqueado === true || a.bloqueado === true
-        )
-
-        const foto =
-          a.foto_facial_url || a.foto_url || a.avatar_url || a.foto || a.avatar || null
-
-        let restricoesArray: string[] = []
-        if (Array.isArray(a.restricoes)) {
-          restricoesArray = a.restricoes
-        } else if (typeof a.restricoes === 'string' && a.restricoes.trim()) {
-          restricoesArray = a.restricoes.split(',').map((s: string) => s.trim())
-        } else if (typeof a.restricoes_alimentares === 'string' && a.restricoes_alimentares.trim()) {
-          restricoesArray = a.restricoes_alimentares.split(',').map((s: string) => s.trim())
-        }
-
-        const ehResponsavel = a.tipo === 'responsavel' || Boolean(a.is_self)
+        const foto = a.foto_facial_url || a.foto_url || a.avatar_url || null
+        const ehResponsavel = a.tipo === 'responsavel'
 
         return {
           id: aid,
           nome: a.nome || 'Aluno',
           matricula: a.matricula || '',
           turma: a.turma || '',
-          serie: a.serie || a.grau || (ehResponsavel ? 'Carteira Titular' : ''),
+          serie: a.serie || (ehResponsavel ? 'Carteira Titular' : ''),
           turno: a.turno || '',
           saldo: saldoFinal,
           limite_diario: limiteFinal,
-          gasto_hoje: gastosHojeMap[aid] || 0,
+          gasto_hoje: gastoHojeFinal,
           gasto_mes: gastosMesMap[aid] || 0,
           avatar_url: foto,
           cartao_bloqueado: bloqueadoFinal,
           tipo: ehResponsavel ? 'responsavel' : 'aluno',
-          alergias: a.alergias || a.restricoes_alimentares || '',
-          restricoes_salvas: restricoesArray,
+          alergias: infoRestr.livres.join(', '),
+          restricoes_salvas: infoRestr.padroes,
         }
       })
 
@@ -556,7 +588,7 @@ export default function DependentesScreen() {
       const { data: existente } = await supabase
         .from('alunos')
         .select('id')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', [user.id, responsavelId])
         .eq('tipo', 'responsavel')
         .maybeSingle()
 
@@ -574,7 +606,7 @@ export default function DependentesScreen() {
           nome: String(nomeTitular).trim(),
           matricula: matriculaTitular,
           tipo: 'responsavel',
-          responsavel_id: responsavelId,
+          responsavel_id: user.id,
           limite_diario: 0,
           ativo: true,
           ...(escolaId ? { escola_id: escolaId } : {}),
@@ -594,13 +626,13 @@ export default function DependentesScreen() {
 
       await Promise.allSettled([
         supabase.from('responsavel_aluno').insert({
-          responsavel_id: responsavelId,
+          responsavel_id: user.id,
           aluno_id: novoTitular.id,
           tipo: 'titular',
           principal: true,
         }),
         supabase.from('responsaveis_alunos').insert({
-          responsavel_id: responsavelId,
+          responsavel_id: user.id,
           aluno_id: novoTitular.id,
           parentesco: 'titular',
         }),
@@ -703,24 +735,16 @@ export default function DependentesScreen() {
       } = await supabase.auth.getUser()
       if (!user) return
 
-      const { data: perfil } = await supabase
-        .from('perfis')
-        .select('id')
-        .eq('id', user.id)
-        .maybeSingle()
-
-      const responsavelId = perfil?.id || user.id
-
       await supabase
         .from('alunos')
-        .update({ responsavel_id: responsavelId })
+        .update({ responsavel_id: user.id })
         .eq('id', alunoValidado.id)
         .is('responsavel_id', null)
 
       const [resPlural, resSingular] = await Promise.allSettled([
         supabase.from('responsaveis_alunos').upsert(
           {
-            responsavel_id: responsavelId,
+            responsavel_id: user.id,
             aluno_id: alunoValidado.id,
             parentesco: parentescoBusca,
           },
@@ -728,7 +752,7 @@ export default function DependentesScreen() {
         ),
         supabase.from('responsavel_aluno').upsert(
           {
-            responsavel_id: responsavelId,
+            responsavel_id: user.id,
             aluno_id: alunoValidado.id,
             tipo: parentescoBusca,
             principal: true,
@@ -755,7 +779,7 @@ export default function DependentesScreen() {
   }
 
   // =========================================================================
-  // 3. TRANSFERÊNCIA & REEMBOLSO INTEGRAL (USANDO AS RPCS DO PORTAL WEB)
+  // 3. TRANSFERÊNCIA & REEMBOLSO INTEGRAL (RPCS)
   // =========================================================================
   const abrirModalFinanceiro = (abaInicial: 'reembolso' | 'transferencia' = 'reembolso') => {
     setAbaFinanceira(abaInicial)
@@ -886,23 +910,19 @@ export default function DependentesScreen() {
   }
 
   // =========================================================================
-  // 4. BLOQUEIO PREVENTIVO DE CARTÃO
+  // 4. BLOQUEIO PREVENTIVO DE CARTÃO (carteiras.bloqueada)
   // =========================================================================
   const handleAlternarBloqueio = async () => {
     if (!alunoSelecionado || processandoBloqueio) return
     const novoStatus = !alunoSelecionado.cartao_bloqueado
     setProcessandoBloqueio(true)
     try {
-      await Promise.all([
-        supabase
-          .from('alunos')
-          .update({ cartao_bloqueado: novoStatus })
-          .eq('id', alunoSelecionado.id),
-        supabase
-          .from('carteiras')
-          .update({ bloqueada: novoStatus })
-          .eq('aluno_id', alunoSelecionado.id),
-      ])
+      const { error } = await supabase
+        .from('carteiras')
+        .update({ bloqueada: novoStatus })
+        .eq('aluno_id', alunoSelecionado.id)
+
+      if (error) throw error
 
       setDependentes((prev) =>
         prev.map((d) =>
@@ -976,7 +996,7 @@ export default function DependentesScreen() {
   }
 
   // =========================================================================
-  // 6. LIMITE DIÁRIO, DADOS CADASTRAIS E RESTRIÇÕES ALIMENTARES
+  // 6. LIMITE DIÁRIO, DADOS CADASTRAIS E RESTRIÇÕES ALIMENTARES (tabela restricoes_alimentares)
   // =========================================================================
   const handleAbrirModalLimite = (alunoAlvo?: Dependente) => {
     const alvo = alunoAlvo || alunoSelecionado
@@ -998,16 +1018,12 @@ export default function DependentesScreen() {
         return
       }
 
-      await Promise.all([
-        supabase
-          .from('carteiras')
-          .update({ limite_diario: valNum })
-          .eq('aluno_id', alunoSelecionado.id),
-        supabase
-          .from('alunos')
-          .update({ limite_diario: valNum })
-          .eq('id', alunoSelecionado.id),
-      ])
+      const { error } = await supabase
+        .from('carteiras')
+        .update({ limite_diario: valNum })
+        .eq('aluno_id', alunoSelecionado.id)
+
+      if (error) throw error
 
       mostrarAviso('Sucesso', 'Limite diário alterado com sucesso!')
       setModalLimiteVisible(false)
@@ -1069,18 +1085,49 @@ export default function DependentesScreen() {
     if (!alunoSelecionado) return
     setSalvandoRestricoes(true)
     try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+
       const selecionadas = restricoes.filter((r) => r.ativo).map((r) => r.nome)
       const livre = alergiaTextoLivre.trim()
       const partesResumo = [...selecionadas, ...(livre ? [livre] : [])]
       const textoFinal = partesResumo.join(', ')
 
+      // Atualiza restrições de saúde/alergia na tabela restricoes_alimentares sem apagar bloqueios de categoria
       await supabase
-        .from('alunos')
-        .update({
-          alergias: textoFinal || null,
-          restricoes_alimentares: textoFinal || null,
-        })
-        .eq('id', alunoSelecionado.id)
+        .from('restricoes_alimentares')
+        .delete()
+        .eq('aluno_id', alunoSelecionado.id)
+        .neq('tipo', 'Bloqueio de Categoria')
+
+      const registrosParaInserir = [
+        ...selecionadas.map((desc) => ({
+          aluno_id: alunoSelecionado.id,
+          tipo: 'Restrição Alimentar',
+          descricao: desc,
+          ativo: true,
+          ...(user?.id ? { criado_por: user.id } : {}),
+        })),
+        ...(livre
+          ? [
+              {
+                aluno_id: alunoSelecionado.id,
+                tipo: 'Alergia',
+                descricao: livre,
+                ativo: true,
+                ...(user?.id ? { criado_por: user.id } : {}),
+              },
+            ]
+          : []),
+      ]
+
+      if (registrosParaInserir.length > 0) {
+        const { error } = await supabase
+          .from('restricoes_alimentares')
+          .insert(registrosParaInserir)
+        if (error) throw error
+      }
 
       setDependentes((prev) =>
         prev.map((d) =>
@@ -1116,6 +1163,13 @@ export default function DependentesScreen() {
     return '#16A34A'
   }
 
+  const resumoRestricoesAtivas = alunoSelecionado
+    ? [
+        ...(alunoSelecionado.restricoes_salvas || []),
+        ...(alunoSelecionado.alergias ? [alunoSelecionado.alergias] : []),
+      ].join(', ')
+    : ''
+
   return (
     <View style={styles.screen}>
       <StatusBar barStyle="light-content" />
@@ -1136,7 +1190,7 @@ export default function DependentesScreen() {
           Vincule dependentes, transfira saldo, solicite reembolso PIX ou configure o Totem
         </Text>
 
-        {/* Barra de Ações Globais (Espelho do Portal Web) */}
+        {/* Barra de Ações Globais */}
         <View style={styles.globalActionsRow}>
           <TouchableOpacity
             style={styles.primaryGlobalBtn}
@@ -1379,7 +1433,12 @@ export default function DependentesScreen() {
 
                   <TouchableOpacity
                     style={styles.rechargeBtnCompact}
-                    onPress={() => router.push('/(tabs)/recarregar' as any)}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(tabs)/recarregar' as any,
+                        params: { alunoId: alunoSelecionado.id },
+                      })
+                    }
                     activeOpacity={0.85}
                   >
                     <Ionicons name="flash" size={14} color="#FFFFFF" />
@@ -1470,11 +1529,11 @@ export default function DependentesScreen() {
                 </TouchableOpacity>
 
                 {/* Resumo de Restrições / Alergias Ativas */}
-                {!!alunoSelecionado.alergias && (
+                {!!resumoRestricoesAtivas && (
                   <View style={styles.activeRestricoesBanner}>
                     <Ionicons name="alert-circle" size={16} color="#C2410C" />
                     <Text style={styles.activeRestricoesText}>
-                      Restrições / Alergias: {alunoSelecionado.alergias}
+                      Restrições / Alergias: {resumoRestricoesAtivas}
                     </Text>
                   </View>
                 )}
@@ -1610,7 +1669,7 @@ export default function DependentesScreen() {
       </ScrollView>
 
       {/* =================================================================== */}
-      {/* MODAL TRANSFERÊNCIA & REEMBOLSO INTEGRAL (IDÊNTICO AO PORTAL WEB)   */}
+      {/* MODAL TRANSFERÊNCIA & REEMBOLSO INTEGRAL                            */}
       {/* =================================================================== */}
       <Modal
         visible={modalFinanceiroVisible}
@@ -1639,7 +1698,7 @@ export default function DependentesScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* Seletor de Modo (Reembolso vs Transferência) */}
+            {/* Seletor de Modo */}
             <View style={styles.finTabsRow}>
               <TouchableOpacity
                 style={[

@@ -18,6 +18,7 @@ import {
   Linking,
 } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
+import { useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { supabase } from '../../src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
@@ -75,8 +76,12 @@ function formatarValidadeCartao(val: string): string {
 
 export default function RecarregarScreen() {
   const insets = useSafeAreaInsets()
+  const params = useLocalSearchParams()
   const { width } = useWindowDimensions()
   const isTablet = width >= 768
+
+  const alunoIdParam = Array.isArray(params.alunoId) ? params.alunoId[0] : params.alunoId
+  const valorParam = Array.isArray(params.valor) ? params.valor[0] : params.valor
 
   const [dependentes, setDependentes] = useState<Dependente[]>([])
   const [alunoSelecionado, setAlunoSelecionado] = useState<Dependente | null>(null)
@@ -99,7 +104,7 @@ export default function RecarregarScreen() {
   const [verificandoPagamento, setVerificandoPagamento] = useState(false)
   const [saldoAntesRecarga, setSaldoAntesRecarga] = useState<number>(0)
 
-  // Dados específicos PIX / Boleto (Asaas ou Stoner)
+  // Dados específicos PIX / Boleto
   const [pixPaymentId, setPixPaymentId] = useState<string | null>(null)
   const [pixQrCodeImage, setPixQrCodeImage] = useState<string | null>(null)
   const [chaveCopiaCola, setChaveCopiaCola] = useState<string>('')
@@ -114,6 +119,15 @@ export default function RecarregarScreen() {
   const [modalLimite, setModalLimite] = useState(false)
   const [novoLimite, setNovoLimite] = useState<string>('20')
   const [salvandoLimite, setSalvandoLimite] = useState(false)
+
+  useEffect(() => {
+    if (valorParam) {
+      const parsed = parseFloat(String(valorParam).replace(',', '.'))
+      if (!Number.isNaN(parsed) && parsed > 0) {
+        setValor(Math.max(5, parsed).toFixed(2))
+      }
+    }
+  }, [valorParam])
 
   const mostrarAviso = (titulo: string, mensagem: string) => {
     if (Platform.OS === 'web') {
@@ -173,12 +187,14 @@ export default function RecarregarScreen() {
       ])
 
       const responsavelId = usuario?.id || perfil?.id || user.id
+      const idsBuscaResp = [...new Set([user.id, responsavelId])]
       const mapaAlunos = new Map<string, any>()
 
       const { data: diretos } = await supabase
         .from('alunos')
         .select('*')
-        .eq('responsavel_id', responsavelId)
+        .in('responsavel_id', idsBuscaResp)
+        .eq('ativo', true)
         .order('nome', { ascending: true })
 
       if (diretos) {
@@ -186,8 +202,8 @@ export default function RecarregarScreen() {
       }
 
       const [vincPlural, vincSingular] = await Promise.allSettled([
-        supabase.from('responsaveis_alunos').select('aluno_id').eq('responsavel_id', responsavelId),
-        supabase.from('responsavel_aluno').select('aluno_id').eq('responsavel_id', responsavelId),
+        supabase.from('responsaveis_alunos').select('aluno_id').in('responsavel_id', idsBuscaResp),
+        supabase.from('responsavel_aluno').select('aluno_id').in('responsavel_id', idsBuscaResp),
       ])
 
       const idsExtras: string[] = []
@@ -204,6 +220,7 @@ export default function RecarregarScreen() {
           .from('alunos')
           .select('*')
           .in('id', idsNaoCarregados)
+          .eq('ativo', true)
           .order('nome', { ascending: true })
 
         if (porIds) {
@@ -213,7 +230,7 @@ export default function RecarregarScreen() {
 
       const alunosLista = Array.from(mapaAlunos.values())
 
-      // Detecta o gateway configurado na escola (Asaas ou Stoner)
+      // Detecta o gateway configurado na escola
       const escolaId = usuario?.escola_id || alunosLista[0]?.escola_id
       if (escolaId) {
         try {
@@ -235,7 +252,7 @@ export default function RecarregarScreen() {
             setGatewayAtivo('asaas')
           }
         } catch {
-          // Mantém 'asaas' como padrão
+          // Mantém 'asaas'
         }
       }
 
@@ -251,19 +268,18 @@ export default function RecarregarScreen() {
       try {
         const { data: carteirasData } = await supabase
           .from('carteiras')
-          .select('*')
+          .select('aluno_id, saldo, limite_diario')
           .in('aluno_id', alunoIds)
 
         if (carteirasData) {
           carteirasData.forEach((c: any) => {
-            const valSaldo = Number(c.saldo ?? c.saldo_dinheiro ?? c.saldo_atual ?? c.valor ?? 0)
-            const valLimite =
-              c.limite_diario !== undefined && c.limite_diario !== null
-                ? Number(c.limite_diario)
-                : c.limite !== undefined && c.limite !== null
-                ? Number(c.limite)
-                : undefined
-            carteirasMap[String(c.aluno_id)] = { saldo: valSaldo, limite_diario: valLimite }
+            carteirasMap[String(c.aluno_id)] = {
+              saldo: Number(c.saldo ?? 0),
+              limite_diario:
+                c.limite_diario !== undefined && c.limite_diario !== null
+                  ? Number(c.limite_diario)
+                  : undefined,
+            }
           })
         }
       } catch (e) {
@@ -273,13 +289,12 @@ export default function RecarregarScreen() {
       const mapeados: Dependente[] = alunosLista.map((a: any) => {
         const aid = String(a.id)
         const infoCarteira = carteirasMap[aid]
-        const saldoFinal =
-          infoCarteira !== undefined ? infoCarteira.saldo : Number(a.saldo ?? a.saldo_atual ?? 0)
+        const saldoFinal = infoCarteira !== undefined ? infoCarteira.saldo : 0
         const limiteFinal =
           infoCarteira?.limite_diario !== undefined
             ? infoCarteira.limite_diario
-            : Number(a.limite_diario ?? a.limite ?? 0)
-        const ehResponsavel = a.tipo === 'responsavel' || Boolean(a.is_self)
+            : Number(a.limite_diario ?? 0)
+        const ehResponsavel = a.tipo === 'responsavel'
 
         return {
           id: aid,
@@ -287,7 +302,7 @@ export default function RecarregarScreen() {
           turma: a.turma || '',
           saldo: saldoFinal,
           limite_diario: limiteFinal,
-          avatar_url: a.foto_facial_url || a.foto_url || a.avatar_url || a.foto || null,
+          avatar_url: a.foto_facial_url || a.foto_url || a.avatar_url || null,
           escola_id: a.escola_id,
           tipo: ehResponsavel ? 'responsavel' : 'aluno',
         }
@@ -295,8 +310,9 @@ export default function RecarregarScreen() {
 
       setDependentes(mapeados)
       setAlunoSelecionado((prev) => {
-        const atual = prev
-          ? mapeados.find((m) => m.id === prev.id) || mapeados[0]
+        const alvoId = prev?.id || alunoIdParam
+        const atual = alvoId
+          ? mapeados.find((m) => m.id === String(alvoId)) || mapeados[0]
           : mapeados[0]
         if (atual) {
           setNovoLimite(String(atual.limite_diario))
@@ -310,7 +326,7 @@ export default function RecarregarScreen() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [carregarHistorico])
+  }, [alunoIdParam, carregarHistorico])
 
   useEffect(() => {
     fetchAlunos()
@@ -321,7 +337,6 @@ export default function RecarregarScreen() {
     fetchAlunos()
   }, [fetchAlunos])
 
-  // Verifica confirmação tanto via API do Gateway (/status) quanto pelo saldo atualizado no Supabase
   const verificarConfirmacaoSaldo = useCallback(async () => {
     if (!alunoSelecionado || pagamentoConfirmado) return
     setVerificandoPagamento(true)
@@ -340,27 +355,18 @@ export default function RecarregarScreen() {
         }
       }
 
-      const [{ data: carteiraData }, { data: alunoData }] = await Promise.all([
-        supabase
-          .from('carteiras')
-          .select('saldo')
-          .eq('aluno_id', alunoSelecionado.id)
-          .maybeSingle(),
-        supabase
-          .from('alunos')
-          .select('saldo')
-          .eq('id', alunoSelecionado.id)
-          .maybeSingle(),
-      ])
+      const { data: carteiraData } = await supabase
+        .from('carteiras')
+        .select('saldo')
+        .eq('aluno_id', alunoSelecionado.id)
+        .maybeSingle()
 
       const saldoCarteira = Number(carteiraData?.saldo ?? 0)
-      const saldoAluno = Number(alunoData?.saldo ?? 0)
-      const maiorSaldoAtual = Math.max(saldoCarteira, saldoAluno)
 
-      if (confirmadoGateway || maiorSaldoAtual > saldoAntesRecarga) {
+      if (confirmadoGateway || saldoCarteira > saldoAntesRecarga) {
         const novoSaldoExibido =
-          maiorSaldoAtual > saldoAntesRecarga
-            ? maiorSaldoAtual
+          saldoCarteira > saldoAntesRecarga
+            ? saldoCarteira
             : Number((saldoAntesRecarga + valorNumerico).toFixed(2))
 
         setPagamentoConfirmado(true)
@@ -409,26 +415,6 @@ export default function RecarregarScreen() {
           schema: 'public',
           table: 'carteiras',
           filter: `aluno_id=eq.${alunoId}`,
-        },
-        (payload) => {
-          const novoSaldo = Number((payload.new as { saldo?: number })?.saldo ?? 0)
-          if (novoSaldo > saldoAntesRecarga) {
-            setPagamentoConfirmado(true)
-            setDependentes((prev) =>
-              prev.map((d) => (d.id === alunoId ? { ...d, saldo: novoSaldo } : d))
-            )
-            setAlunoSelecionado((prev) => (prev ? { ...prev, saldo: novoSaldo } : null))
-            carregarHistorico(alunoId)
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'alunos',
-          filter: `id=eq.${alunoId}`,
         },
         (payload) => {
           const novoSaldo = Number((payload.new as { saldo?: number })?.saldo ?? 0)
@@ -650,16 +636,12 @@ export default function RecarregarScreen() {
 
     setSalvandoLimite(true)
     try {
-      await Promise.all([
-        supabase
-          .from('carteiras')
-          .update({ limite_diario: limiteNum })
-          .eq('aluno_id', alunoSelecionado.id),
-        supabase
-          .from('alunos')
-          .update({ limite_diario: limiteNum })
-          .eq('id', alunoSelecionado.id),
-      ])
+      const { error } = await supabase
+        .from('carteiras')
+        .update({ limite_diario: limiteNum })
+        .eq('aluno_id', alunoSelecionado.id)
+
+      if (error) throw error
 
       setDependentes((prev) =>
         prev.map((d) =>
@@ -761,7 +743,7 @@ export default function RecarregarScreen() {
           {loading ? (
             <ActivityIndicator size="large" color="#1E62D0" style={{ marginVertical: 48 }} />
           ) : pagamentoGerado ? (
-            /* TELA DE COBRANÇA GERADA / CONFIRMAÇÃO (IDÊNTICA AO PORTAL WEB) */
+            /* TELA DE COBRANÇA GERADA / CONFIRMAÇÃO */
             <View style={styles.pixBoxContainer}>
               {pagamentoConfirmado ? (
                 <View style={{ alignItems: 'center', paddingVertical: 16 }}>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useRef } from 'react'
 import {
   View,
   Text,
@@ -18,6 +18,8 @@ import { useRouter } from 'expo-router'
 import { supabase } from '../src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 export default function RegisterScreen() {
   const router = useRouter()
   const { width } = useWindowDimensions()
@@ -30,13 +32,30 @@ export default function RegisterScreen() {
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const submitLock = useRef(false)
 
   const handleRegister = async () => {
-    const trimmedNome = nome.trim()
-    const trimmedEmail = email.trim()
+    if (submitLock.current || loading) return
+
+    const trimmedNome = nome.trim().replace(/\s+/g, ' ')
+    const trimmedEmail = email.trim().toLowerCase()
 
     if (!trimmedNome || !trimmedEmail || !senha || !confirmarSenha) {
       const msg = 'Por favor, preencha todos os campos.'
+      setError(msg)
+      if (!isWeb) Alert.alert('Atenção', msg)
+      return
+    }
+
+    if (trimmedNome.split(' ').length < 2) {
+      const msg = 'Informe seu nome e sobrenome completos.'
+      setError(msg)
+      if (!isWeb) Alert.alert('Atenção', msg)
+      return
+    }
+
+    if (!EMAIL_REGEX.test(trimmedEmail)) {
+      const msg = 'Informe um endereço de e-mail válido.'
       setError(msg)
       if (!isWeb) Alert.alert('Atenção', msg)
       return
@@ -49,13 +68,14 @@ export default function RegisterScreen() {
       return
     }
 
-    if (senha.length < 6) {
-      const msg = 'A senha deve ter pelo menos 6 caracteres.'
+    if (senha.length < 8) {
+      const msg = 'A senha deve ter pelo menos 8 caracteres para sua segurança.'
       setError(msg)
       if (!isWeb) Alert.alert('Atenção', msg)
       return
     }
 
+    submitLock.current = true
     setLoading(true)
     setError(null)
 
@@ -66,14 +86,14 @@ export default function RegisterScreen() {
         options: {
           data: {
             full_name: trimmedNome,
-            role: 'responsavel',
           },
         },
       })
 
       if (signUpError) throw signUpError
 
-      const msgSucesso = 'Cadastro realizado com sucesso! Faça login para continuar.'
+      const msgSucesso =
+        'Cadastro realizado com sucesso! Verifique seu e-mail (caso necessário) e faça login.'
       if (isWeb) {
         alert(msgSucesso)
       } else {
@@ -82,11 +102,15 @@ export default function RegisterScreen() {
 
       router.replace('/')
     } catch (err: unknown) {
-      const errorMsg = (err as Error)?.message || 'Ocorreu um erro ao criar a conta.'
+      const rawMsg = (err as Error)?.message || ''
+      const errorMsg = rawMsg.toLowerCase().includes('already registered')
+        ? 'Este e-mail já está cadastrado. Tente fazer login ou recuperar sua senha.'
+        : 'Não foi possível concluir o cadastro. Verifique os dados e tente novamente.'
       setError(errorMsg)
       if (!isWeb) Alert.alert('Erro no Cadastro', errorMsg)
     } finally {
       setLoading(false)
+      submitLock.current = false
     }
   }
 
@@ -165,7 +189,7 @@ export default function RegisterScreen() {
               <Ionicons name="person-outline" size={18} color="#94A3B8" />
               <TextInput
                 style={styles.input}
-                placeholder="Seu nome completo"
+                placeholder="Seu nome e sobrenome"
                 placeholderTextColor="#94A3B8"
                 autoCapitalize="words"
                 autoComplete="name"
@@ -195,7 +219,7 @@ export default function RegisterScreen() {
               <Ionicons name="lock-closed-outline" size={18} color="#94A3B8" />
               <TextInput
                 style={styles.input}
-                placeholder="Mínimo 6 caracteres"
+                placeholder="Mínimo 8 caracteres"
                 placeholderTextColor="#94A3B8"
                 secureTextEntry={!showPassword}
                 autoComplete="new-password"

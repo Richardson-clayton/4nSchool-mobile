@@ -76,24 +76,34 @@ export default function PerfilResponsavelScreen() {
 
       setEmail(user.email || '')
 
-      const { data: perfilDB } = await supabase
-        .from('perfis')
-        .select('*')
-        .eq('id', user.id)
-        .maybeSingle()
+      const [{ data: perfilDB }, { data: usuarioDB }] = await Promise.all([
+        supabase.from('perfis').select('*').eq('id', user.id).maybeSingle(),
+        supabase
+          .from('usuarios')
+          .select('*')
+          .or(`id.eq.${user.id},email.eq.${user.email}`)
+          .maybeSingle(),
+      ])
 
       const nomeInicial =
         perfilDB?.nome ||
+        usuarioDB?.nome ||
         user.user_metadata?.full_name ||
         user.user_metadata?.nome ||
         ''
       const telInicial =
         perfilDB?.telefone ||
+        usuarioDB?.telefone ||
         user.user_metadata?.telefone ||
         user.phone ||
         ''
-      const cpfInicial = perfilDB?.cpf || user.user_metadata?.cpf || ''
-      const endInicial = perfilDB?.endereco || user.user_metadata?.endereco || ''
+      const cpfInicial =
+        perfilDB?.cpf || usuarioDB?.cpf || user.user_metadata?.cpf || ''
+      const endInicial =
+        perfilDB?.endereco ||
+        usuarioDB?.endereco ||
+        user.user_metadata?.endereco ||
+        ''
 
       setNome(nomeInicial)
       setTelefone(formatarTelefone(telInicial))
@@ -151,9 +161,9 @@ export default function PerfilResponsavelScreen() {
 
       if (authErr) throw authErr
 
-      // 2. Sincronizar com a tabela 'perfis' usada pelo portal web
-      try {
-        await supabase
+      // 2. Sincronizar com as tabelas 'perfis' e 'usuarios'
+      await Promise.allSettled([
+        supabase
           .from('perfis')
           .update({
             nome: nomeLimpo,
@@ -161,10 +171,16 @@ export default function PerfilResponsavelScreen() {
             cpf: cpfLimpo,
             endereco: endLimpo,
           })
-          .eq('id', user.id)
-      } catch (ePerfil) {
-        console.log('Atualização auxiliar em perfis:', ePerfil)
-      }
+          .eq('id', user.id),
+        supabase
+          .from('usuarios')
+          .update({
+            nome: nomeLimpo,
+            telefone: telLimpo,
+            cpf: cpfLimpo,
+          })
+          .or(`id.eq.${user.id},email.eq.${user.email}`),
+      ])
 
       // 3. Atualizar Senha (se preenchida)
       if (novaSenha.trim()) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   View,
   Text,
@@ -29,6 +29,7 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const loginLock = useRef(false)
 
   useEffect(() => {
     supabase.auth
@@ -44,7 +45,9 @@ export default function LoginScreen() {
   }, [router])
 
   const handleLogin = async () => {
-    const trimmedEmail = email.trim()
+    if (loginLock.current || loading) return
+
+    const trimmedEmail = email.trim().toLowerCase()
     if (!trimmedEmail || !senha) {
       const msg = 'Por favor, preencha o e-mail e a senha.'
       setError(msg)
@@ -52,6 +55,7 @@ export default function LoginScreen() {
       return
     }
 
+    loginLock.current = true
     setLoading(true)
     setError(null)
 
@@ -68,12 +72,12 @@ export default function LoginScreen() {
       const { data: usuario } = await supabase
         .from('usuarios')
         .select('ativo')
-        .eq('id', data.user.id)
+        .or(`id.eq.${data.user.id},email.eq.${trimmedEmail}`)
         .maybeSingle()
 
       if (usuario?.ativo === false) {
         await supabase.auth.signOut()
-        throw new Error('Sua conta está inativa. Contate o suporte.')
+        throw new Error('Sua conta está inativa. Contate o suporte da escola.')
       }
 
       router.replace('/(tabs)' as any)
@@ -83,6 +87,7 @@ export default function LoginScreen() {
       if (!isWeb) Alert.alert('Erro no Login', errorMsg)
     } finally {
       setLoading(false)
+      loginLock.current = false
     }
   }
 
@@ -110,7 +115,6 @@ export default function LoginScreen() {
         <View style={[styles.card, isWeb && styles.cardWeb]}>
           {/* Banner Superior (Mobile) / Esquerdo (Web) */}
           <View style={[styles.banner, isWeb ? styles.bannerWeb : styles.bannerMobile]}>
-            {/* Detalhe decorativo sutil no fundo */}
             <View style={styles.bannerAccentCircle} />
 
             <View style={[styles.bannerTop, !isWeb && styles.bannerTopMobile]}>
@@ -142,7 +146,7 @@ export default function LoginScreen() {
             )}
           </View>
 
-          {/* Formulário (Bottom Sheet no Mobile / Coluna Direita no Web) */}
+          {/* Formulário */}
           <View style={[styles.formContainer, !isWeb && styles.formContainerMobile]}>
             <Text style={styles.formTitle}>Entrar na Conta</Text>
             <Text style={styles.formSubtitle}>
@@ -167,6 +171,7 @@ export default function LoginScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="email"
+                returnKeyType="next"
                 value={email}
                 onChangeText={setEmail}
               />
@@ -190,6 +195,8 @@ export default function LoginScreen() {
                 placeholderTextColor="#94A3B8"
                 secureTextEntry={!showPassword}
                 autoComplete="password"
+                returnKeyType="done"
+                onSubmitEditing={handleLogin}
                 value={senha}
                 onChangeText={setSenha}
               />

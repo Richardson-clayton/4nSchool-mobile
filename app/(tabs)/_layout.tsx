@@ -101,29 +101,33 @@ export default function TabLayout() {
         }}
       />
 
-      {/* Rotas ocultas da barra de abas principal */}
+      {/* Telas internas ocultas da barra inferior (sem ocupar espaço na Web) */}
       <Tabs.Screen
         name="combo"
         options={{
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: 'none' },
         }}
       />
       <Tabs.Screen
         name="almoco"
         options={{
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: 'none' },
         }}
       />
       <Tabs.Screen
         name="cartoes"
         options={{
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: 'none' },
         }}
       />
       <Tabs.Screen
         name="checkout"
         options={{
-          href: null,
+          tabBarButton: () => null,
+          tabBarItemStyle: { display: 'none' },
         }}
       />
     </Tabs>
