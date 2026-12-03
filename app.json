@@ -52,10 +52,13 @@
     },
     "extra": {
       "router": {
-        "origin": false
+        "origin": false,
+        "asyncRoutes": {
+          "web": true
+        }
       },
       "eas": {
-        "projectId": "287a33be-7c9f-4d6f-8d09-d24a5125cf53"
+        "projectId": "d1206b08-102e-412d-a067-4d754e5c096d"
       }
     },
     "owner": "riclayton"
