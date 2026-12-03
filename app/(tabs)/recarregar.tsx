@@ -45,6 +45,9 @@ interface RecargaHistorico {
 type FormaPagamento = 'pix' | 'cartao' | 'boleto'
 type GatewayPagamento = 'asaas' | 'stoner'
 
+// Mude para false quando o servidor Web (PORTAL_BASE_URL) estiver publicado no ar
+const MODO_TESTE_OFFLINE = true
+
 const PORTAL_BASE_URL = (
   process.env.EXPO_PUBLIC_PORTAL_URL || 'https://menucoffeebreak.com.br'
 ).replace(/\/$/, '')
@@ -341,6 +344,28 @@ export default function RecarregarScreen() {
     if (!alunoSelecionado || pagamentoConfirmado) return
     setVerificandoPagamento(true)
     try {
+      // Confirmação imediata no Modo Teste Offline ao clicar em "JÁ PAGUEI"
+      if (MODO_TESTE_OFFLINE && pixPaymentId?.startsWith('test_')) {
+        const novoSaldo = Number((saldoAntesRecarga + valorNumerico).toFixed(2))
+        await supabase
+          .from('carteiras')
+          .update({ saldo: novoSaldo })
+          .eq('aluno_id', alunoSelecionado.id)
+
+        await supabase
+          .from('recargas')
+          .update({ status: 'CONFIRMADA' })
+          .eq('asaas_payment_id', pixPaymentId)
+
+        setPagamentoConfirmado(true)
+        setDependentes((prev) =>
+          prev.map((d) => (d.id === alunoSelecionado.id ? { ...d, saldo: novoSaldo } : d))
+        )
+        setAlunoSelecionado((prev) => (prev ? { ...prev, saldo: novoSaldo } : null))
+        await carregarHistorico(alunoSelecionado.id)
+        return
+      }
+
       let confirmadoGateway = false
 
       if (pixPaymentId) {
@@ -430,13 +455,16 @@ export default function RecarregarScreen() {
       )
       .subscribe()
 
-    const interval = setInterval(() => {
-      verificarConfirmacaoSaldo()
-    }, 4000)
+    // No modo de teste offline, aguarda o clique manual em "JÁ PAGUEI" para simular o pagamento
+    const interval = MODO_TESTE_OFFLINE
+      ? null
+      : setInterval(() => {
+          verificarConfirmacaoSaldo()
+        }, 4000)
 
     return () => {
       supabase.removeChannel(channel)
-      clearInterval(interval)
+      if (interval) clearInterval(interval)
     }
   }, [
     pagamentoGerado,
@@ -479,6 +507,85 @@ export default function RecarregarScreen() {
       const {
         data: { session },
       } = await supabase.auth.getSession()
+
+      // Fluxo de simulação direta no Supabase enquanto o servidor Web não está no ar
+      if (MODO_TESTE_OFFLINE) {
+        const fakeId = `test_${Date.now()}`
+
+        if (formaPagamento === 'pix') {
+          const payloadFake = `00020126580014BR.GOV.BCB.PIX0136teste-menucoffeebreak-${Date.now()}5204000053039865802BR5917MENU COFFEE BREAK6009FORTALEZA62070503***6304ABCD`
+
+          await supabase.from('recargas').insert([
+            {
+              aluno_id: alunoSelecionado.id,
+              responsavel_id: session?.user?.id,
+              valor: valorNumerico,
+              status: 'PENDENTE',
+              forma_pagamento: 'PIX',
+              asaas_payment_id: fakeId,
+            },
+          ])
+
+          setPixPaymentId(fakeId)
+          setPixQrCodeImage(
+            `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
+              payloadFake
+            )}`
+          )
+          setChaveCopiaCola(payloadFake)
+          setPagamentoConfirmado(false)
+          setPagamentoGerado(true)
+          await carregarHistorico(alunoSelecionado.id)
+          return
+        }
+
+        if (formaPagamento === 'cartao') {
+          const novoSaldo = Number(
+            (Number(alunoSelecionado.saldo || 0) + valorNumerico).toFixed(2)
+          )
+
+          await supabase.from('recargas').insert([
+            {
+              aluno_id: alunoSelecionado.id,
+              responsavel_id: session?.user?.id,
+              valor: valorNumerico,
+              status: 'CONFIRMADA',
+              forma_pagamento: 'CARTAO',
+              asaas_payment_id: fakeId,
+            },
+          ])
+
+          await supabase
+            .from('carteiras')
+            .update({ saldo: novoSaldo })
+            .eq('aluno_id', alunoSelecionado.id)
+
+          setPagamentoConfirmado(true)
+          setPagamentoGerado(true)
+          await fetchAlunos()
+          return
+        }
+
+        if (formaPagamento === 'boleto') {
+          await supabase.from('recargas').insert([
+            {
+              aluno_id: alunoSelecionado.id,
+              responsavel_id: session?.user?.id,
+              valor: valorNumerico,
+              status: 'PENDENTE',
+              forma_pagamento: 'BOLETO',
+              asaas_payment_id: fakeId,
+            },
+          ])
+
+          setBoletoLinhaDigitavel('23793.38128 60000.000003 00000.000400 1 99990000003000')
+          setBoletoUrl('')
+          setPagamentoConfirmado(false)
+          setPagamentoGerado(true)
+          await carregarHistorico(alunoSelecionado.id)
+          return
+        }
+      }
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -675,7 +782,9 @@ export default function RecarregarScreen() {
         <View style={styles.topAccentCircle} />
         <View style={styles.headerTopRow}>
           <View style={styles.headerBadge}>
-            <Text style={styles.headerBadgeText}>CRÉDITO DIGITAL</Text>
+            <Text style={styles.headerBadgeText}>
+              {MODO_TESTE_OFFLINE ? 'MODO SIMULAÇÃO (TESTE)' : 'CRÉDITO DIGITAL'}
+            </Text>
           </View>
 
           {/* Seletor de Gateway (Asaas / Stoner) */}
@@ -794,8 +903,9 @@ export default function RecarregarScreen() {
                   </View>
 
                   <Text style={styles.pixHelperText}>
-                    Abra o aplicativo do seu banco, escolha Pix QR Code e aponte a câmera. A
-                    confirmação ocorre automaticamente em segundos.
+                    {MODO_TESTE_OFFLINE
+                      ? 'Modo de teste ativo: toque em "JÁ PAGUEI" abaixo para simular a confirmação bancária e creditar o saldo.'
+                      : 'Abra o aplicativo do seu banco, escolha Pix QR Code e aponte a câmera. A confirmação ocorre automaticamente em segundos.'}
                   </Text>
 
                   <TouchableOpacity
@@ -816,7 +926,9 @@ export default function RecarregarScreen() {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                       <ActivityIndicator size="small" color="#1E62D0" />
                       <Text style={styles.monitoringText}>
-                        Monitorando confirmação automática do banco...
+                        {MODO_TESTE_OFFLINE
+                          ? 'Aguardando confirmação simulada...'
+                          : 'Monitorando confirmação automática do banco...'}
                       </Text>
                     </View>
 
