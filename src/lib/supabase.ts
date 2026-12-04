@@ -1,7 +1,8 @@
-// apps/mobile/src/lib/supabase.ts
 import { createClient } from '@supabase/supabase-js'
 import * as SecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
+
+const SUPABASE_STORAGE_KEY = 'sb-exhdipycxjxtmprgyefs-auth-token'
 
 const HybridStorageAdapter = {
   getItem: (key: string) => {
@@ -31,6 +32,23 @@ const HybridStorageAdapter = {
     }
     return SecureStore.deleteItemAsync(key)
   },
+}
+
+export async function limparSessaoLocal() {
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      Object.keys(window.localStorage).forEach((k) => {
+        if (k.startsWith('sb-') || k.includes('supabase')) {
+          window.localStorage.removeItem(k)
+        }
+      })
+    } else {
+      await SecureStore.deleteItemAsync(SUPABASE_STORAGE_KEY)
+      await SecureStore.deleteItemAsync(`${SUPABASE_STORAGE_KEY}-code-verifier`)
+    }
+  } catch {
+    // Ignora erro caso a chave já não exista
+  }
 }
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://exhdipycxjxtmprgyefs.supabase.co'

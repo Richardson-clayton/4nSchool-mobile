@@ -120,7 +120,7 @@ export default function LoginScreen() {
             <View style={[styles.bannerTop, !isWeb && styles.bannerTopMobile]}>
               <Image
                 source={require('../assets/icon.png')}
-                style={styles.logoImage}
+                style={[styles.logoImage, isWeb && styles.logoImageWeb]}
                 resizeMode="contain"
               />
 
@@ -305,8 +305,8 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   bannerMobile: {
-    paddingTop: Platform.OS === 'ios' ? 60 : 44,
-    paddingBottom: 32,
+    paddingTop: Platform.OS === 'ios' ? 54 : 38,
+    paddingBottom: 28,
   },
   bannerWeb: {
     width: '43%',
@@ -320,10 +320,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   logoImage: {
-    width: 72,
-    height: 72,
-    borderRadius: 16,
+    width: 200,
+    height: 100,
     marginBottom: 14,
+  },
+  logoImageWeb: {
+    width: 170,
+    height: 85,
   },
   badgeCategory: {
     backgroundColor: '#F27835',

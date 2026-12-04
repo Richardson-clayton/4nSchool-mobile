@@ -1,15 +1,14 @@
 import React, { useEffect, useState } from 'react'
 import { View, ActivityIndicator, StyleSheet, DeviceEventEmitter } from 'react-native'
-import { Stack, useRouter, useSegments, usePathname } from 'expo-router'
-import { supabase } from '../src/lib/supabase'
+import { Stack, useSegments } from 'expo-router'
+import { supabase, limparSessaoLocal } from '../src/lib/supabase'
 import { Session } from '@supabase/supabase-js'
+import LoginScreen from './index'
 
 export default function RootLayout() {
   const [session, setSession] = useState<Session | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const segments = useSegments()
-  const pathname = usePathname()
-  const router = useRouter()
 
   useEffect(() => {
     let isMounted = true
@@ -33,7 +32,8 @@ export default function RootLayout() {
       setIsLoading(false)
     })
 
-    const forceLogoutSub = DeviceEventEmitter.addListener('FORCE_LOGOUT', () => {
+    const forceLogoutSub = DeviceEventEmitter.addListener('FORCE_LOGOUT', async () => {
+      await limparSessaoLocal()
       if (!isMounted) return
       setSession(null)
       setIsLoading(false)
@@ -46,33 +46,19 @@ export default function RootLayout() {
     }
   }, [])
 
-  useEffect(() => {
-    if (isLoading) return
-
-    const firstSegment = segments[0] as string | undefined
-    const inTabsGroup = firstSegment === '(tabs)'
-    const inPublicScreen =
-      !firstSegment ||
-      firstSegment === 'index' ||
-      firstSegment === 'cadastro' ||
-      firstSegment === 'esqueci-senha'
-
-    if (!session && inTabsGroup) {
-      if (router.canDismiss()) {
-        router.dismissAll()
-      }
-      router.replace('/')
-    } else if (session && inPublicScreen && pathname === '/') {
-      router.replace('/(tabs)')
-    }
-  }, [session, segments, pathname, isLoading, router])
-
   if (isLoading) {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#FFFFFF" />
       </View>
     )
+  }
+
+  const firstSegment = segments[0] as string | undefined
+  const inTabsGroup = firstSegment === '(tabs)'
+
+  if (!session && inTabsGroup) {
+    return <LoginScreen />
   }
 
   return (

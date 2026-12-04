@@ -45,8 +45,7 @@ interface RecargaHistorico {
 type FormaPagamento = 'pix' | 'cartao' | 'boleto'
 type GatewayPagamento = 'asaas' | 'stoner'
 
-// Mude para false quando o servidor Web (PORTAL_BASE_URL) estiver publicado no ar
-const MODO_TESTE_OFFLINE = true
+const MODO_TESTE_OFFLINE = false
 
 const PORTAL_BASE_URL = (
   process.env.EXPO_PUBLIC_PORTAL_URL || 'https://menucoffeebreak.com.br'
@@ -233,7 +232,6 @@ export default function RecarregarScreen() {
 
       const alunosLista = Array.from(mapaAlunos.values())
 
-      // Detecta o gateway configurado na escola
       const escolaId = usuario?.escola_id || alunosLista[0]?.escola_id
       if (escolaId) {
         try {
@@ -344,35 +342,22 @@ export default function RecarregarScreen() {
     if (!alunoSelecionado || pagamentoConfirmado) return
     setVerificandoPagamento(true)
     try {
-      // Confirmação imediata no Modo Teste Offline ao clicar em "JÁ PAGUEI"
-      if (MODO_TESTE_OFFLINE && pixPaymentId?.startsWith('test_')) {
-        const novoSaldo = Number((saldoAntesRecarga + valorNumerico).toFixed(2))
-        await supabase
-          .from('carteiras')
-          .update({ saldo: novoSaldo })
-          .eq('aluno_id', alunoSelecionado.id)
-
-        await supabase
-          .from('recargas')
-          .update({ status: 'CONFIRMADA' })
-          .eq('asaas_payment_id', pixPaymentId)
-
-        setPagamentoConfirmado(true)
-        setDependentes((prev) =>
-          prev.map((d) => (d.id === alunoSelecionado.id ? { ...d, saldo: novoSaldo } : d))
-        )
-        setAlunoSelecionado((prev) => (prev ? { ...prev, saldo: novoSaldo } : null))
-        await carregarHistorico(alunoSelecionado.id)
-        return
-      }
-
       let confirmadoGateway = false
 
       if (pixPaymentId) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession()
+
         const resStatus = await fetch(
-          `${PORTAL_BASE_URL}/api/pagamentos/${gatewayAtivo}/status?paymentId=${encodeURIComponent(
+          `${PORTAL_BASE_URL}/api/pagamentos/asaas/status?paymentId=${encodeURIComponent(
             pixPaymentId
-          )}`
+          )}&provedor=${gatewayAtivo.toUpperCase()}`,
+          {
+            headers: session?.access_token
+              ? { Authorization: `Bearer ${session.access_token}` }
+              : {},
+          }
         )
         if (resStatus.ok) {
           const statusData = await resStatus.json()
@@ -418,7 +403,6 @@ export default function RecarregarScreen() {
     carregarHistorico,
   ])
 
-  // Realtime + Polling automático enquanto aguarda confirmação do PIX
   useEffect(() => {
     if (
       !pagamentoGerado ||
@@ -455,16 +439,13 @@ export default function RecarregarScreen() {
       )
       .subscribe()
 
-    // No modo de teste offline, aguarda o clique manual em "JÁ PAGUEI" para simular o pagamento
-    const interval = MODO_TESTE_OFFLINE
-      ? null
-      : setInterval(() => {
-          verificarConfirmacaoSaldo()
-        }, 4000)
+    const interval = setInterval(() => {
+      verificarConfirmacaoSaldo()
+    }, 4000)
 
     return () => {
       supabase.removeChannel(channel)
-      if (interval) clearInterval(interval)
+      clearInterval(interval)
     }
   }, [
     pagamentoGerado,
@@ -508,98 +489,19 @@ export default function RecarregarScreen() {
         data: { session },
       } = await supabase.auth.getSession()
 
-      // Fluxo de simulação direta no Supabase enquanto o servidor Web não está no ar
-      if (MODO_TESTE_OFFLINE) {
-        const fakeId = `test_${Date.now()}`
-
-        if (formaPagamento === 'pix') {
-          const payloadFake = `00020126580014BR.GOV.BCB.PIX0136teste-menucoffeebreak-${Date.now()}5204000053039865802BR5917MENU COFFEE BREAK6009FORTALEZA62070503***6304ABCD`
-
-          await supabase.from('recargas').insert([
-            {
-              aluno_id: alunoSelecionado.id,
-              responsavel_id: session?.user?.id,
-              valor: valorNumerico,
-              status: 'PENDENTE',
-              forma_pagamento: 'PIX',
-              asaas_payment_id: fakeId,
-            },
-          ])
-
-          setPixPaymentId(fakeId)
-          setPixQrCodeImage(
-            `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
-              payloadFake
-            )}`
-          )
-          setChaveCopiaCola(payloadFake)
-          setPagamentoConfirmado(false)
-          setPagamentoGerado(true)
-          await carregarHistorico(alunoSelecionado.id)
-          return
-        }
-
-        if (formaPagamento === 'cartao') {
-          const novoSaldo = Number(
-            (Number(alunoSelecionado.saldo || 0) + valorNumerico).toFixed(2)
-          )
-
-          await supabase.from('recargas').insert([
-            {
-              aluno_id: alunoSelecionado.id,
-              responsavel_id: session?.user?.id,
-              valor: valorNumerico,
-              status: 'CONFIRMADA',
-              forma_pagamento: 'CARTAO',
-              asaas_payment_id: fakeId,
-            },
-          ])
-
-          await supabase
-            .from('carteiras')
-            .update({ saldo: novoSaldo })
-            .eq('aluno_id', alunoSelecionado.id)
-
-          setPagamentoConfirmado(true)
-          setPagamentoGerado(true)
-          await fetchAlunos()
-          return
-        }
-
-        if (formaPagamento === 'boleto') {
-          await supabase.from('recargas').insert([
-            {
-              aluno_id: alunoSelecionado.id,
-              responsavel_id: session?.user?.id,
-              valor: valorNumerico,
-              status: 'PENDENTE',
-              forma_pagamento: 'BOLETO',
-              asaas_payment_id: fakeId,
-            },
-          ])
-
-          setBoletoLinhaDigitavel('23793.38128 60000.000003 00000.000400 1 99990000003000')
-          setBoletoUrl('')
-          setPagamentoConfirmado(false)
-          setPagamentoGerado(true)
-          await carregarHistorico(alunoSelecionado.id)
-          return
-        }
-      }
-
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
       }
 
       if (formaPagamento === 'pix') {
-        const response = await fetch(`${PORTAL_BASE_URL}/api/pagamentos/${gatewayAtivo}/pix`, {
+        const response = await fetch(`${PORTAL_BASE_URL}/api/pagamentos/asaas/pix`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
             alunoId: alunoSelecionado.id,
             valor: valorNumerico,
-            gateway: gatewayAtivo,
+            provedor: gatewayAtivo.toUpperCase(),
           }),
         })
 
@@ -787,7 +689,6 @@ export default function RecarregarScreen() {
             </Text>
           </View>
 
-          {/* Seletor de Gateway (Asaas / Stoner) */}
           <View style={styles.gatewaySwitchRow}>
             <TouchableOpacity
               style={[
@@ -852,7 +753,6 @@ export default function RecarregarScreen() {
           {loading ? (
             <ActivityIndicator size="large" color="#1E62D0" style={{ marginVertical: 48 }} />
           ) : pagamentoGerado ? (
-            /* TELA DE COBRANÇA GERADA / CONFIRMAÇÃO */
             <View style={styles.pixBoxContainer}>
               {pagamentoConfirmado ? (
                 <View style={{ alignItems: 'center', paddingVertical: 16 }}>
@@ -903,9 +803,7 @@ export default function RecarregarScreen() {
                   </View>
 
                   <Text style={styles.pixHelperText}>
-                    {MODO_TESTE_OFFLINE
-                      ? 'Modo de teste ativo: toque em "JÁ PAGUEI" abaixo para simular a confirmação bancária e creditar o saldo.'
-                      : 'Abra o aplicativo do seu banco, escolha Pix QR Code e aponte a câmera. A confirmação ocorre automaticamente em segundos.'}
+                    Abra o aplicativo do seu banco, escolha Pix QR Code e aponte a câmera. A confirmação ocorre automaticamente em segundos.
                   </Text>
 
                   <TouchableOpacity
@@ -926,9 +824,7 @@ export default function RecarregarScreen() {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                       <ActivityIndicator size="small" color="#1E62D0" />
                       <Text style={styles.monitoringText}>
-                        {MODO_TESTE_OFFLINE
-                          ? 'Aguardando confirmação simulada...'
-                          : 'Monitorando confirmação automática do banco...'}
+                        Monitorando confirmação automática do banco...
                       </Text>
                     </View>
 
@@ -944,7 +840,6 @@ export default function RecarregarScreen() {
                   </View>
                 </>
               ) : (
-                /* BOLETO BANCÁRIO GERADO */
                 <View style={{ width: '100%', alignItems: 'center' }}>
                   <View style={styles.waitingPixBadge}>
                     <Ionicons name="barcode-outline" size={14} color="#B45309" />
@@ -988,7 +883,6 @@ export default function RecarregarScreen() {
             </View>
           ) : dependentes.length > 0 ? (
             <>
-              {/* 1. SELEÇÃO DE DEPENDENTE / TITULAR */}
               <Text style={styles.stepLabel}>1. SELECIONE O DEPENDENTE OU TITULAR</Text>
               <View style={styles.studentsGrid}>
                 {dependentes.map((dep) => {
@@ -1057,7 +951,6 @@ export default function RecarregarScreen() {
                 })}
               </View>
 
-              {/* PAINEL DE CONTROLE DE LIMITES */}
               {alunoSelecionado && (
                 <View style={styles.controlBox}>
                   <View style={styles.controlHeader}>
@@ -1085,7 +978,6 @@ export default function RecarregarScreen() {
                 </View>
               )}
 
-              {/* 2. SELEÇÃO DE VALORES */}
               <View style={styles.stepHeaderRow}>
                 <Text style={styles.stepLabel}>2. ESCOLHA OU DIGITE O VALOR (R$)</Text>
                 <Text style={styles.minValueHint}>Mínimo R$ 5,00</Text>
@@ -1126,7 +1018,6 @@ export default function RecarregarScreen() {
                 />
               </View>
 
-              {/* PROJEÇÃO DE SALDO APÓS RECARGA */}
               {alunoSelecionado && valorNumerico > 0 && (
                 <View style={styles.projectionBox}>
                   <Text style={styles.projectionLabel}>Projeção após confirmação:</Text>
@@ -1142,7 +1033,6 @@ export default function RecarregarScreen() {
                 </View>
               )}
 
-              {/* 3. FORMA DE PAGAMENTO */}
               <Text style={styles.stepLabel}>3. FORMA DE PAGAMENTO</Text>
               <View style={styles.metodosWrapper}>
                 <TouchableOpacity
@@ -1227,7 +1117,6 @@ export default function RecarregarScreen() {
                 </TouchableOpacity>
               </View>
 
-              {/* FORMULÁRIO DO CARTÃO DE CRÉDITO */}
               {formaPagamento === 'cartao' && (
                 <View style={styles.cardFormBox}>
                   <Text style={styles.cardFormTitle}>DADOS DO CARTÃO DE CRÉDITO</Text>
@@ -1268,7 +1157,6 @@ export default function RecarregarScreen() {
                 </View>
               )}
 
-              {/* BOTÃO DE CONFIRMAÇÃO */}
               <TouchableOpacity
                 style={[
                   styles.generateButton,
@@ -1298,7 +1186,6 @@ export default function RecarregarScreen() {
                 )}
               </TouchableOpacity>
 
-              {/* HISTÓRICO RECENTE DE RECARGAS */}
               {historicoRecargas.length > 0 && (
                 <View style={styles.historyCard}>
                   <Text style={styles.historyTitle}>
