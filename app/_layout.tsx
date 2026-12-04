@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { View, ActivityIndicator, StyleSheet } from 'react-native'
+import { View, ActivityIndicator, StyleSheet, DeviceEventEmitter } from 'react-native'
 import { Stack, useRouter, useSegments, usePathname } from 'expo-router'
 import { supabase } from '../src/lib/supabase'
 import { Session } from '@supabase/supabase-js'
@@ -33,9 +33,16 @@ export default function RootLayout() {
       setIsLoading(false)
     })
 
+    const forceLogoutSub = DeviceEventEmitter.addListener('FORCE_LOGOUT', () => {
+      if (!isMounted) return
+      setSession(null)
+      setIsLoading(false)
+    })
+
     return () => {
       isMounted = false
       subscription.unsubscribe()
+      forceLogoutSub.remove()
     }
   }, [])
 

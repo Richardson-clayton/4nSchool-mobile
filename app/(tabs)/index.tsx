@@ -10,6 +10,7 @@ import {
   RefreshControl,
   Image,
   StatusBar,
+  DeviceEventEmitter,
 } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -85,9 +86,9 @@ export default function HomeScreen() {
       }
       window.location.replace('/')
     } else {
-      router.replace('/' as any)
+      DeviceEventEmitter.emit('FORCE_LOGOUT')
     }
-  }, [router])
+  }, [])
 
   const fetchData = useCallback(async () => {
     try {
@@ -379,14 +380,17 @@ export default function HomeScreen() {
   const handleLogout = async () => {
     if (loadingLogout) return
     setLoadingLogout(true)
+
     try {
-      await supabase.auth.signOut({ scope: 'local' })
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        window.location.replace('/')
-      }
-    } catch (err) {
-      console.warn('Aviso ao encerrar sessão:', err)
+      await Promise.race([
+        supabase.auth.signOut({ scope: 'local' }),
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ])
+    } catch {
+      // Ignora erro caso o storage demore
+    } finally {
       setLoadingLogout(false)
+      irParaLogin()
     }
   }
 

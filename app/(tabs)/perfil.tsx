@@ -11,6 +11,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   StatusBar,
+  DeviceEventEmitter,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { supabase } from '../../src/lib/supabase'
@@ -202,14 +203,21 @@ export default function PerfilResponsavelScreen() {
   const handleLogout = async () => {
     if (saindo) return
     setSaindo(true)
+
     try {
-      await supabase.auth.signOut({ scope: 'local' })
+      await Promise.race([
+        supabase.auth.signOut({ scope: 'local' }),
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ])
+    } catch {
+      // Ignora erro caso o storage demore
+    } finally {
+      setSaindo(false)
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         window.location.replace('/')
+      } else {
+        DeviceEventEmitter.emit('FORCE_LOGOUT')
       }
-    } catch (err: any) {
-      setSaindo(false)
-      mostrarAviso('Erro', err.message || 'Não foi possível encerrar a sessão.')
     }
   }
 
