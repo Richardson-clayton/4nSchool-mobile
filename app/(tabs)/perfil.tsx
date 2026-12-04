@@ -12,7 +12,6 @@ import {
   KeyboardAvoidingView,
   StatusBar,
 } from 'react-native'
-import { useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { supabase } from '../../src/lib/supabase'
 import { Ionicons } from '@expo/vector-icons'
@@ -38,7 +37,6 @@ function formatarTelefone(valor: string) {
 }
 
 export default function PerfilResponsavelScreen() {
-  const router = useRouter()
   const insets = useSafeAreaInsets()
 
   const [loading, setLoading] = useState(true)
@@ -202,10 +200,13 @@ export default function PerfilResponsavelScreen() {
   }
 
   const handleLogout = async () => {
+    if (saindo) return
     setSaindo(true)
     try {
       await supabase.auth.signOut({ scope: 'local' })
-      router.replace('/' as any)
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.location.replace('/')
+      }
     } catch (err: any) {
       setSaindo(false)
       mostrarAviso('Erro', err.message || 'Não foi possível encerrar a sessão.')

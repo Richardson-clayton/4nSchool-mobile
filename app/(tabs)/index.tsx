@@ -380,15 +380,13 @@ export default function HomeScreen() {
     if (loadingLogout) return
     setLoadingLogout(true)
     try {
-      await Promise.race([
-        supabase.auth.signOut({ scope: 'local' }),
-        new Promise((resolve) => setTimeout(resolve, 1500)),
-      ])
+      await supabase.auth.signOut({ scope: 'local' })
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.location.replace('/')
+      }
     } catch (err) {
       console.warn('Aviso ao encerrar sessão:', err)
-    } finally {
       setLoadingLogout(false)
-      irParaLogin()
     }
   }
 

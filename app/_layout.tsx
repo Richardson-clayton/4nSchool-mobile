@@ -27,21 +27,17 @@ export default function RootLayout() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, currentSession) => {
+    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
       if (!isMounted) return
       setSession(currentSession)
       setIsLoading(false)
-
-      if (event === 'SIGNED_OUT' || !currentSession) {
-        router.replace('/')
-      }
     })
 
     return () => {
       isMounted = false
       subscription.unsubscribe()
     }
-  }, [router])
+  }, [])
 
   useEffect(() => {
     if (isLoading) return
@@ -55,6 +51,9 @@ export default function RootLayout() {
       firstSegment === 'esqueci-senha'
 
     if (!session && inTabsGroup) {
+      if (router.canDismiss()) {
+        router.dismissAll()
+      }
       router.replace('/')
     } else if (session && inPublicScreen && pathname === '/') {
       router.replace('/(tabs)')
@@ -64,7 +63,7 @@ export default function RootLayout() {
   if (isLoading) {
     return (
       <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#ffffff" />
+        <ActivityIndicator size="large" color="#FFFFFF" />
       </View>
     )
   }
